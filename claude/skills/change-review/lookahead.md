@@ -3,9 +3,10 @@
 change-review sends you here on every run except a nested review or a `--fast`
 run: Step 4 starts
 Step L0 as soon as it has launched the axis workers, and Step 4b starts Step L1
-for each candidate as it arrives. Every rule in SKILL.md still applies; the
-rules below add to them. A fixer reads only the Rules and the Fixer section of
-this file.
+for each candidate as it arrives. A deferred run (SKILL.md Step 4) comes here
+only at its trigger, the first finding it would fix. Every rule in SKILL.md
+still applies; the rules below add to them. A fixer reads only the Rules and
+the Fixer section of this file.
 
 The lookahead fixes every surviving finding once, combines the fixes in one
 worktree, and has reviewers who did not write the fixes review the fixed state
@@ -42,7 +43,11 @@ These choices are deliberate:
   candidate arrives, in parallel with its verification, and a refuted
   candidate's fix is discarded; on PR #3857, 6 of 27 candidates were dropped.
   Fixes are combined as they finish. The reviewers of the fixes start reading
-  the change while the fixes are being made.
+  the change while the fixes are being made. The exception is a deferred run,
+  a light re-review (SKILL.md Step 4): it starts nothing here until a finding
+  it would fix is confirmed. Of the 6 re-reviews in
+  `~/.claude/pr-context/_stats` up to 2026-11-27 that changed at most 71
+  lines, 4 raised no finding and 2 raised one.
 - The reviewers of the fixes receive the state, the fix patches, the finding
   list and this review's evidence, never the fixers' notes, so that the fixers'
   reasoning does not anchor them. They still read the whole change, not only
@@ -52,7 +57,7 @@ These choices are deliberate:
 
 | Step | Starts when | Who | What |
 |---|---|---|---|
-| L0 | Step 4 has launched the axis workers | Main session | Base, run directory, outer change, checks, baseline, the combined worktree |
+| L0 | Step 4 has launched the axis workers; on a deferred run, the trigger (SKILL.md Step 4) | Main session | Base, run directory, outer change, checks, baseline, the combined worktree |
 | L1 | Step 4b starts a candidate's fixer | One fixer per candidate | Fix it from base in its own worktree |
 | L1b | Step 4b starts the first fixer | Four new reviewers | Read the change ahead of the review of the fixes |
 | L2 | A candidate is verified and its fixer is done | Main session, one candidate at a time | Merge its fix into the combined worktree; a conflicting fix is redone by its fixer |
@@ -106,7 +111,9 @@ These bind the main session and every fixer.
 ## Step L0: Prepare (main session, while the axis workers run)
 
 Never wait for the axis workers here; Step 4b handles their outputs as they
-arrive, in between the items below.
+arrive, in between the items below. On a deferred run (SKILL.md Step 4), run
+items 1 to 3 at the trigger, start the triggering candidate's fixer (Step L1)
+and Step L1b, and run items 4 to 6 while they work.
 
 1. Base, the state the findings are about:
    - PR mode: `headRefOid`. Confirm it resolves with
@@ -129,7 +136,13 @@ arrive, in between the items below.
      `git diff $(git merge-base origin/<baseRefName> <base sha>) <base sha> > <run dir>/outer.diff`.
    - Local mode: `<work dir>/diff.patch`.
    - Code mode: `<work dir>/files.txt`, the code under review.
-4. Checks: read the repository's CI definitions and task-runner files and list
+4. Checks: in PR mode, without `--no-cache` or `--fresh`, first try the list
+   an earlier run of this PR saved:
+   `python3 -I ~/.claude/skills/change-review/scripts/checks_cache.py load ~/.claude/pr-context/<owner>__<repo>__<number>.checks.json <repo> <base sha> <run dir>/checks.json; echo "exit=$?"`.
+   Exit 0 (`reuse`) means the files the list came from are unchanged at the
+   base sha: take the checks from `<run dir>/checks.json`, each check running
+   its `command`, read no CI definition, and go to item 5. Otherwise derive
+   them: read the repository's CI definitions and task-runner files and list
    the commands the project itself runs to build, lint and test. Record each
    with the `path:line` it came from, and any condition under which CI runs it
    (for example, only when certain paths change). Scope a command to the
@@ -155,6 +168,11 @@ arrive, in between the items below.
    command it replaced, if any), its source `path:line`, its condition, the
    scope, the status (usable or 実行できず), the exit code, the output path,
    the baseline failures, and for 実行できず the error and the setup command.
+   When item 4 derived the checks, in PR mode without `--no-cache`, save them
+   for the next run: write `<run dir>/checks.json` with one `Write` call,
+   `{"pathspecs": [<every file and directory item 4 read or searched for checks>], "checks": [<per check: name, command (the one this item runs), replaces (the CI command it stands for, when this item replaced one), source path:line, condition>]}`,
+   then run
+   `python3 -I ~/.claude/skills/change-review/scripts/checks_cache.py save <run dir>/checks.json <repo> <base sha> ~/.claude/pr-context/<owner>__<repo>__<number>.checks.json`.
 6. Combined worktree: `git -C <repo> worktree add --detach <run dir>/wt-fix <base sha>`,
    then its private index:
    `cd <run dir>/wt-fix && GIT_INDEX_FILE=<run dir>/fix.index git read-tree <base sha>`.

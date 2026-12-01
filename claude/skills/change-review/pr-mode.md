@@ -26,15 +26,28 @@ repository.
 | `<owner>__<repo>__<number>.md`, the cache file | The frontmatter, the `open` findings, 確定した設計判断, 他レビュアの指摘, 未解決の疑問 | In full, in Step 1 |
 | `<owner>__<repo>__<number>.history/<run id>.md`, the history directory | One file per run: the rows that run closed, and its 修正の試行 rows. Written once, never edited | Never whole: by `grep -nF` per candidate (SKILL.md Step 6) and through `<skill>/scripts/cache_rows.py` |
 | `_stats/<owner>__<repo>__<number>__<run id>.json` | One record per run (Step 9), the input of the light-depth threshold | Never: `<skill>/scripts/threshold.py` reads it |
+| `<owner>__<repo>__<number>.checks.json` | The check commands the lookahead derived from the repository's CI definitions, with the listing of the files they came from (lookahead.md Step L0) | Never: `<skill>/scripts/checks_cache.py` reads and writes it |
 
 The cache file stays small however many rounds a PR goes through, because a
 row leaves it the moment it is closed. The history keeps every closed row, so
 nothing is ever lost.
 
-A row id resolves to its latest row: a row in a later history file (by file
-name; run ids embed a UTC timestamp) replaces an earlier one, and a row in the
-cache file replaces any history row. `cache_rows.py` applies this rule; use it
-rather than reading rows yourself:
+A v1 cache (Step 1 item 5) of an open PR can be migrated before its next
+review, so that review reads a small v2 file and may run light:
+`python3 -I <skill>/scripts/migrate_v1.py` does what Step 9 item 2 does and
+fills in the base shas a v1 cache lacks; its docstring says how. It is a
+maintenance command for the user, never run by a review. Without `--apply` it
+changes no cache file: it prints the result per cache and writes the would-be
+files under `~/.claude/pr-context/_migrate_preview/`. Run it with `--apply`
+only on the user's explicit approval in the session, since it rewrites cache
+files; each is copied to a `.bak` file first.
+
+A row id resolves to its latest row: a row in a later history file replaces an
+earlier one, and a row in the cache file replaces any history row. History
+files are ordered by the UTC timestamp in their names, which is why a run id
+has exactly the form SKILL.md Step 0 gives; `cache_rows.py` orders a file
+whose name lacks one by its modification time, and warns. `cache_rows.py`
+applies this rule; use it rather than reading rows yourself:
 
 - `python3 -I <skill>/scripts/cache_rows.py <cache file> --status open` — the
   open findings, one JSON object per line.
@@ -64,7 +77,9 @@ review.
 ## Cache schema (v2)
 
 The cache file is exactly this Markdown structure. Keep the section headings and
-the table columns unchanged so later runs can parse it.
+the table columns unchanged so later runs can parse it. Write every `|` inside
+a table cell as `\|`: an unescaped one splits the cell and shifts the columns
+after it, and `cache_rows.py` then has to locate them, warning when it cannot.
 
 ```markdown
 ---
@@ -188,11 +203,15 @@ write it so it stands on its own.
        Exit 3: the PR's earlier change conflicts with the new base, so no
        PR-only diff exists; take the full diff below, and Step 2b runs at full
        depth. Exit 2: a commit is missing; treat it as a history rewrite.
+       Exit 4: `git merge-tree` could not complete; an exit status other
+       than 0 or 1 means an error, with unspecified output
+       (`git help merge-tree`, EXIT STATUS). Report the line the script
+       printed, and proceed as for exit 3.
      - A v1 cache, which has no `last_reviewed_base_sha`:
        `git diff <last_reviewed_head_sha>..<headRefOid> > <work dir>/diff.patch`.
        If the author took in the base branch, this diff carries the base
        branch's changes too; Step 2b runs at full depth anyway.
-     - The full diff, on a first review, with `--fresh`, or after exit 3:
+     - The full diff, on a first review, with `--fresh`, or after exit 3 or 4:
        `gh pr diff <number> --repo <owner>/<repo> > <work dir>/diff.patch`.
    - `last_reviewed_head_sha` absent: first review, take the full diff.
    - History rewritten (force push). Check both conditions after the fetch
@@ -230,8 +249,10 @@ A re-review runs light when the cache can be trusted and the PR's own change
 since the last full review is small; otherwise it runs at full depth. Light
 depth means one axis worker for all four axes (SKILL.md Step 4), refuters in
 batches (SKILL.md Step 5b), and the same for the lookahead's review of the fixes
-(lookahead.md Steps L1b and L3). Whatever the depth, a re-review fixes only
-high and medium findings (SKILL.md Step 4b).
+(lookahead.md Steps L1b and L3). A run that starts light also defers the
+lookahead until a finding it would fix is confirmed (SKILL.md Step 4).
+Whatever the depth, a re-review fixes only high and medium findings (SKILL.md
+Step 4b).
 
 Run the checks in this order; the first that fails makes the run full depth,
 with that check as the reason. Light depth needs all of them.
@@ -241,7 +262,7 @@ with that check as the reason. Light depth needs all of them.
 2. Schema: the cache has `schema_version: 2`. A v1 cache records neither the
    base nor the last full review, so nothing below could be checked.
 3. Continuity: no history rewrite and no mismatch in Step 2, and
-   `pr_interdiff.sh` did not exit 3.
+   `pr_interdiff.sh` did not exit 3 or 4.
 4. Design documents unchanged. Get the current version of every design
    document of this run — the URLs in the arguments, and those the cache
    lists — the way this table says, and compare each with the version the
@@ -269,14 +290,16 @@ with that check as the reason. Light depth needs all of them.
    run whose accumulated change exceeds the threshold is a full one.
 
 Write `<work dir>/depth.json` with one `Write` call:
-`{"depth": "light" | "full", "escalated": false, "reason": "<Japanese, one line>", "threshold": <T or null>, "cumulative_lines": <n or null>, "design_docs": [{"url", "version"}]}`.
-The report's fourth line quotes the reason (SKILL.md Step 7).
+`{"depth": "light" | "full", "escalated": false, "deferred": <true when depth is light>, "reason": "<Japanese, one line>", "threshold": <T or null>, "cumulative_lines": <n or null>, "design_docs": [{"url", "version"}]}`.
+The report's fourth line quotes the reason (SKILL.md Step 7). `deferred` never
+changes after this step, escalation included (SKILL.md Step 4).
 
 A light run can still turn full. When its own findings break the statistic
 behind the threshold — a high finding, or two or more findings — SKILL.md
 Step 4b escalates it: the four per-axis workers join, and `depth.json` is
 rewritten with `depth` full and `escalated` true. From then on the run is a
-full run in every respect, Step 9 included.
+full run in every respect, Step 9 included, except that its lookahead stays
+deferred (SKILL.md Step 4).
 
 ## Step 8: Posting (only on explicit instruction)
 
@@ -354,7 +377,8 @@ destroyed the accumulated 既出の指摘 history.
    {"pr": "<owner>/<repo>#<number>", "run_id": "<run id>", "at": "<ISO 8601>",
     "review": "first | re-review", "depth": "full | light", "escalated": false,
     "workers": 4,
-    "fast": false, "diff": "full | incremental | interdiff",
+    "fast": false, "deferred": false, "lookahead": "ran | none | fast",
+    "diff": "full | incremental | interdiff",
     "lines": 0, "files": 0, "cumulative_lines": null,
     "candidates": 0, "findings_total": 0,
     "findings": {"high": 0, "medium": 0, "low": 0},
@@ -362,8 +386,11 @@ destroyed the accumulated 既出の指摘 history.
     "ungrounded": 0, "source": "run"}
    ```
 
-   `depth` and `escalated` are the final values of `depth.json`. `workers` is
-   1 at light depth, and 5 for an escalated run. An escalated run counts as
+   `depth`, `escalated` and `deferred` are the final values of `depth.json`;
+   `deferred` is false when it has no such key. `lookahead` is `ran` when
+   SKILL.md Step 6b ran, `none` for a deferred run without a trigger, and
+   `fast` with `--fast`. `workers` is 1 at light depth, and 5 for an escalated
+   run. An escalated run counts as
    full in `threshold.py`, so an escalation for two or more findings lowers the
    threshold. `lines` and `files` are the size of
    `diff.patch` (the `lines=` and `files=` values in `diff.stat`, or

@@ -26,7 +26,8 @@ description: >-
   batched refuters — when the cache passes its freshness checks and the PR's
   own change since the last full review is within a threshold computed from
   past runs; a light run turns full as soon as it raises a high finding or a
-  second finding.
+  second finding. A light re-review defers the lookahead until a high or
+  medium finding is confirmed, and skips it when none is.
   `trial:` runs only the lookahead, on findings from elsewhere such as
   another reviewer's comments. Never posts to GitHub unless told; never
   commits, pushes, installs, or deletes. Triggers: "PRをレビューして",
@@ -61,14 +62,15 @@ and are read only by whoever needs them, when they apply:
 | File | Read by, when | Holds |
 |---|---|---|
 | `~/.claude/skills/change-review/pr-mode.md` | The main session, when Step 0 resolves PR mode | The GitHub rules, the cache (Step 1 and its schema), the PR fetch (Step 2), the review depth (Step 2b), posting (Step 8), the cache write-back (Step 9) |
-| `~/.claude/skills/change-review/lookahead.md` | The main session, right after Step 4 launches the axis workers, on every run except a nested review or a `--fast` run; each fixer it starts reads its Rules and Fixer section | The lookahead: per-finding fixers, the three-way merge, the review of the fixes, the integration |
+| `~/.claude/skills/change-review/lookahead.md` | The main session, right after Step 4 launches the axis workers, on every run except a nested review or a `--fast` run; on a deferred run (Step 4), only when its lookahead starts; each fixer it starts reads its Rules and Fixer section | The lookahead: per-finding fixers, the three-way merge, the review of the fixes, the integration |
 | `~/.claude/skills/change-review/worker.md` | Each axis worker, never the main session | The worker's rules, its rating, its output shape |
 | `~/.claude/skills/change-review/refuter.md` | Each refuter, never the main session | The three stages, the refuter's output shape |
-| `~/.claude/skills/change-review/scripts/` | Run by the main session | `cache_rows.py` (cache rows as JSON), `pr_interdiff.sh` (the PR's own change between two reviewed states), `threshold.py` (the light-depth threshold) |
+| `~/.claude/skills/change-review/scripts/` | Run by the main session, except `migrate_v1.py` | `cache_rows.py` (cache rows as JSON), `pr_interdiff.sh` (the PR's own change between two reviewed states), `threshold.py` (the light-depth threshold), `checks_cache.py` (the lookahead's check list, saved per PR), `migrate_v1.py` (migrates v1 caches outside any review, pr-mode.md Cache layout) |
 
 A nested review is a run marked `invoked-by: lookahead`: the lookahead runs it
 to review its own fixes. It is local mode, skips Step 6b, and reads neither
-file. A run with `--fast` also skips Step 6b and never reads lookahead.md.
+file. A run with `--fast` also skips Step 6b and never reads lookahead.md. A
+deferred run (Step 4) reads lookahead.md only when its lookahead starts.
 
 Follow the steps below literally and in order. Do not improvise a shorter path.
 This skill exists to prevent three expensive failures: re-fetching a PR's
@@ -219,9 +221,13 @@ Code mode reads these fields from the prompt, one per line. `axes:`,
    mode fields, or for the three code mode fields, and do nothing else. Never
    guess a PR number, never review "the most recent PR".
 6. Work directory: `workdir:` when given. Otherwise pick a run id — the PR
-   number, `local-<short base sha>` or `code-<short rev sha>`, plus a UTC
-   timestamp — and use `<scratchpad>/<run id>/`. Every file this run writes goes
-   under the work directory, except the PR cache.
+   number, `local-<short base sha>` or `code-<short rev sha>`, then `-` and
+   the UTC timestamp that `date -u +%Y%m%dT%H%M%SZ` prints, and nothing else
+   (for example `1269-20261130T055000Z`) — and use `<scratchpad>/<run id>/`.
+   Never name a run id yourself or add a word to it: PR-mode history files are
+   named after it and ordered by its timestamp (pr-mode.md Cache layout).
+   Every file this run writes goes under the work directory, except the PR
+   cache.
 7. PR mode: Read `~/.claude/skills/change-review/pr-mode.md` in full now. Its
    Steps 1, 2 and 2b replace Step 2 below; Step 2b sets the review depth that
    Steps 4 and 5b use. Its Steps 8 and 9 run after Step 7. Local mode and code
@@ -394,7 +400,25 @@ never by a reply or a notification.
 On a run that reaches Step 6b (every run except a nested review or a `--fast`
 run), Read `~/.claude/skills/change-review/lookahead.md` in full as soon as
 the workers are launched, and start its Step L0. Then go to Step 4b. Do not
-wait for the workers.
+wait for the workers. A deferred run is the exception.
+
+Deferred run: a PR-mode re-review that pr-mode.md Step 2b starts at light
+depth. It stays deferred when it escalates (Step 4b). Light depth rests on the
+statistic that such a run raises at most one finding, and many raise none: of
+the 6 re-reviews in `~/.claude/pr-context/_stats` up to 2026-11-27 that changed
+at most 71 lines, 4 raised none. Reading lookahead.md, building its baseline
+and starting fixers before a finding is confirmed is then wasted. On a
+deferred run:
+
+- Do not read lookahead.md here, and do not start its Step L0. Step 4b starts
+  no fixer at dispatch: every fixer starts when its candidate's verification
+  rates it fixable (Step 5c).
+- The trigger is the first such rating. At the trigger, Read lookahead.md in
+  full, run its Step L0 items 1 to 3, start that candidate's fixer (its
+  Step L1) and its Step L1b, and finish Step L0 while they work.
+- With no trigger, the lookahead does not run at all: lookahead.md is never
+  read, no worktree is created besides `<work dir>/tree`, and Step 7 reports
+  the run as `先読み: 対象なし`.
 
 Each worker's prompt is short, and carries only:
 
@@ -466,7 +490,8 @@ For each new axis file:
    launched: its verification (Step 5a by you, or Step 5b), and, on a run that
    reaches Step 6b, its fixer (lookahead.md Step L1) when its worker's severity
    is fixable. On such a run, the first fixer started also starts lookahead.md
-   Step L1b.
+   Step L1b. On a deferred run (Step 4), dispatch starts only the
+   verification.
 5. A candidate whose worker's severity is not fixable (nits always; low on a
    re-review) is dispatched like any other: it is verified (Severity), but gets
    no fixer at dispatch. When its verification rates it fixable, start its
@@ -496,7 +521,9 @@ is high, or there are two or more, escalate, once:
 3. Every candidate dispatched from now on gets its own refuter (Step 5b at full
    depth). Batch refuters already running finish their batches.
 4. On a run that reaches Step 6b, the lookahead's review of the fixes turns full
-   too (lookahead.md Step L1b).
+   too (lookahead.md Step L1b). A deferred run stays deferred: escalating
+   starts no lookahead, which still waits for its trigger (Step 4). Two low
+   findings escalate a run but give a re-review nothing to fix.
 
 A nested review and a `--fast` run both go through this step without fixers:
 their candidates are verified as each axis reports. In a nested review, a
@@ -508,8 +535,7 @@ including one whose `base_holds` is はい; the lookahead reports it as a miss o
 the original review.
 
 Step 7 starts only when every axis file is handled and every dispatched
-candidate is verified (and, on a run that reaches Step 6b, when the lookahead
-is done).
+candidate is verified (and, when the lookahead has started, when it is done).
 
 ## Step 5: Verification phase
 
@@ -625,8 +651,10 @@ is not enough: a true fact that hurts no one now is a nit (Severity).
   its 否定の根拠 is the command, `path:line` or URL that shows the harm absent
   or negligible; a rating you cannot back with such evidence is not nits.
 - A rating of high, medium or low replaces the worker's provisional severity.
-  When the rating is fixable (Step 4b) and the worker's severity was not, start
-  its fixer now, on a run that reaches Step 6b. When the rating is not fixable
+  When the rating is fixable (Step 4b) and the candidate has no fixer yet (its
+  worker's severity was not fixable, or the run is deferred), start its fixer
+  now, on a run that reaches Step 6b; on a deferred run whose lookahead has
+  not started, this rating is the trigger (Step 4). When the rating is not fixable
   (low on a re-review), stop its fixer if it has one; the report lists it under
   未深掘り with that reason.
 
@@ -680,7 +708,8 @@ It is not a separate phase: Step 4 already read
 `~/.claude/skills/change-review/lookahead.md` and started its Step L0, and
 Step 4b started its fixers. Follow lookahead.md to its end. With `trial:`, or
 after an unchanged PR (pr-mode.md Step 2), Steps 4 to 6 did not run: Read
-lookahead.md in full here and start at its Step L0.
+lookahead.md in full here and start at its Step L0. A deferred run (Step 4)
+read it at its trigger; a deferred run without a trigger skips this step.
 On a PR-mode re-review the lookahead fixes only fixable findings (Step 4b):
 high and medium, whether newly raised in this run or still open from an
 earlier one. A low finding is reported with its 修正案 untested.
@@ -735,7 +764,9 @@ mode only; its reason is the one `<work dir>/depth.json` records, for example
 `フル (base を取り込み、差分の差を計算できない)` or
 `フル (軽量で開始し、high の指摘が出たためフルに昇格)`. With `trial:`, the first line
 is omitted and the findings are grouped by source instead of by axis. With
-`--fast`, the second line is `先読み: 省略 (--fast)`.
+`--fast`, the second line is `先読み: 省略 (--fast)`. On a deferred run without
+a trigger (Step 4), it is
+`先読み: 対象なし (軽量の再レビューで、修正を試す high・medium の指摘なし)`.
 
 Then, per axis: each finding as `path:line`, severity, the point, the evidence
 URL in `<...>`, the concrete impact scenario, and its 実害. State how each was verified —
@@ -756,8 +787,9 @@ A finding that the lookahead fixed is reported with what its fix showed:
 The misses of the original review that the review of the fixes found are
 reported as new findings, with the source 修正のレビュー.
 
-On a `--fast` run no finding was fixed: report each finding's 修正案 as its
-worker wrote it, labelled 未試行, or 無し.
+On a `--fast` run, and on a deferred run without a trigger, no finding was
+fixed: report each finding's 修正案 as its worker wrote it, labelled 未試行, or
+無し.
 
 After the axes, the closing sections:
 
@@ -801,7 +833,10 @@ After the axes, the closing sections:
 On a `--fast` run, 全修正後の見通し, 未深掘り and 実行できなかった確認 are
 replaced by the one line `先読みは --fast により省略しました。修正案は試していません。`,
 and 後片付け lists only `<work dir>/tree` in PR mode and code mode; local mode
-has nothing to list there.
+has nothing to list there. On a deferred run without a trigger, 全修正後の見通し
+and 実行できなかった確認 are replaced by the one line
+`修正を試す high・medium の指摘がなかったため、先読みは行っていません。`; 未深掘り
+lists the low findings as usual, and 後片付け lists only `<work dir>/tree`.
 
 Close with the design-document alignment result.
 
