@@ -2,5 +2,5 @@
 # Symlinked to: ~/.config/mise/config.local.toml
 
 [tools]
-ruby = "3.3"
+# ruby = "3.3"
 #bitwarden = "latest"
