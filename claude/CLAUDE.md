@@ -10,7 +10,7 @@
   - Teammates cannot spawn teammates. A teammate issues plain `Agent` calls in a single message instead.
   - The deliverable is a file. Name each teammate's exact output path in its prompt, and require it to write that file with one `Write` call as its final action. Detect completion only by that file existing and being non-empty, never by a reply, a notification or `ListAgents`.
 - Output language by audience:
-  - Human-facing output (chat replies; Markdown docs; GitHub PR and Issue bodies, comments and review comments; Slack messages and canvases): Japanese, composed in Japanese from the first draft, including any draft in thinking, following `~/.claude/rules/japanese.md`.
+  - Human-facing output (chat replies, including progress notes between tool calls; Markdown docs; GitHub PR and Issue bodies, comments and review comments; Slack messages and canvases): Japanese sentences, composed in Japanese from the first draft, including any draft in thinking, following `~/.claude/rules/japanese.md`. Names keep their original spelling inside those sentences; keeping a name never makes a sentence English.
   - LLM-facing artifacts (rules, prompts, agent instructions, CLAUDE.md, skill definitions, system messages): English. Exception: `~/.claude/rules/japanese.md` stays in Japanese.
   - Code and identifiers, including log and error messages consumed by tooling: English.
 - Japanese prose review: Pass `gh` text inline (`--body` with a heredoc) or from a `.md` file, so that the PreToolUse prompt hooks in `claude/settings.json` review it.
