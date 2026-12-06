@@ -21,6 +21,10 @@ link_file "${DOTFILES_DIR}/mac/karabiner-complex.json" ~/.config/karabiner/asset
 # WezTerm
 link_file "${DOTFILES_DIR}/mac/wezterm.lua" ~/.config/wezterm/wezterm.lua
 
+# cmux (terminal rendering is read from the Ghostty config)
+link_file "${DOTFILES_DIR}/mac/ghostty.conf" ~/.config/ghostty/config
+link_file "${DOTFILES_DIR}/mac/cmux.json" ~/.config/cmux/cmux.json
+
 # LinearMouse
 link_file "${DOTFILES_DIR}/mac/linearmouse/linearmouse.json" "${HOME}/.config/linearmouse/linearmouse.json"
 

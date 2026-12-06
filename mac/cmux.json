@@ -1,0 +1,79 @@
+// cmux app settings. Linked to ~/.config/cmux/cmux.json by install/mac/symlink.sh.
+// cmux writes through the symlink when Settings changes a value.
+// Reference: https://cmux.com/docs/configuration
+{
+  "$schema": "https://raw.githubusercontent.com/manaflow-ai/cmux/main/web/data/cmux.schema.json",
+  "schemaVersion": 1,
+  "app": {
+    // Hide the workspace title bar (WezTerm: window_decorations = "RESIZE").
+    "minimalMode": true,
+    // Keep the sidebar order fixed. The default (true) moves a workspace with
+    // a new notification toward the top, so an agent finishing a turn
+    // reshuffles the list.
+    "reorderOnNotification": false,
+    // Insert a new workspace at the bottom of the sidebar
+    // (default "afterCurrent": right below the selected workspace).
+    "newWorkspacePlacement": "end",
+    // Hide the x button on pane tabs: tabs are closed with `exit`.
+    // Bonsplit still reserves its slot, so tab titles get no extra width.
+    "hideTabCloseButton": true
+  },
+  // Make splits visible: divider color, and a border around the focused pane.
+  "paneBorderColor": "#5C6773",
+  "activePaneBorderColor": "#73D0FF",
+  "sidebar": {
+    // One colored glyph before each workspace title shows the agent state:
+    // amber = needs input, blue = finished and unread, red = error,
+    // pulsing gray = running, gray check = finished and seen.
+    // It folds the branch/directory line and the notification preview into
+    // the glyph's tooltip; zsh/async.zsh shows them as "dir" and "branch"
+    // status rows instead, since user status keys stay visible.
+    "compactAgentStatus": true,
+    // Hide listening ports: every Claude Code process opens a localhost port,
+    // which filled the row with numbers that mean nothing here.
+    "showPorts": false,
+    // Cap the latest-notification summary under each workspace title
+    // (default 12 lines), so a long agent reply does not stretch the row.
+    // Inert while compactAgentStatus is true.
+    "notificationMessageLineLimit": 3
+  },
+  "shortcuts": {
+    // tmux keybindings ported from .tmux.conf.osx (prefix C-s).
+    // tmux window = cmux workspace, tmux pane = cmux pane,
+    // the same mapping as cmux's built-in tmux keymap preset.
+    "bindings": {
+      // New workspace starts in ~ (window-inherit-working-directory = false in
+      // mac/ghostty.conf). New tab and splits inherit the current cwd.
+      "newLocalWorkspace": ["ctrl+s", "c"],
+      "newTab": ["ctrl+s", "shift+c"],
+      "closeTab": ["ctrl+s", "x"],
+      "closeWorkspace": ["ctrl+s", "shift+7"],
+      "nextSidebarTab": ["ctrl+s", "n"],
+      "prevSidebarTab": ["ctrl+s", "p"],
+      "selectWorkspaceByNumber": ["ctrl+s", "1"],
+      // tmux last-window. Focus history tracks workspaces only while
+      // app.focusHistoryIncludesPanesAndTabs is false (the default).
+      // focusHistoryLastWorkspace exists only after v0.65.2.2.
+      "focusHistoryLast": ["ctrl+s", "b"],
+      "renameWorkspace": ["ctrl+s", ","],
+      "goToWorkspace": ["ctrl+s", "w"],
+
+      // Panes. Resize stays on the cmux default Ctrl+Shift+H/J/K/L (hold to repeat).
+      "splitRight": ["ctrl+s", "shift+5"],
+      "splitDown": ["ctrl+s", "shift+'"],
+      "focusLeft": ["ctrl+s", "h"],
+      "focusDown": ["ctrl+s", "j"],
+      "focusUp": ["ctrl+s", "k"],
+      "focusRight": ["ctrl+s", "l"],
+      "focusNextPane": ["ctrl+s", "o"],
+      "toggleSplitZoom": ["ctrl+s", "z"],
+
+      // Copy mode uses vi keys: v, V, y, h/j/k/l, /, n, q.
+      "toggleTerminalCopyMode": ["ctrl+s", "["],
+      "reloadConfiguration": ["ctrl+s", "ctrl+r"],
+
+      // WezTerm: CTRL|SHIFT+f toggles full screen.
+      "toggleFullScreen": "ctrl+shift+f"
+    }
+  }
+}

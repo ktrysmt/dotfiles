@@ -373,6 +373,147 @@ function _tmux_initial_rename() {
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _tmux_initial_rename
 
+# -----------
+# cmux sidebar: directory and branch status rows
+# -----------
+# sidebar.compactAgentStatus (mac/cmux.json) hides cmux's own branch/directory
+# line, but keeps status rows set under a non-agent key. Show the basename of
+# $PWD as the "dir" row and the git branch as the "branch" row below it, one
+# per line because a branch name can be long. Outside a git repository the
+# branch row is cleared. Runs on every prompt, so a checkout is picked up too,
+# and calls cmux only for a row whose text changed. The keys are per
+# workspace, so with split panes the pane whose text changed last wins.
+# Priority 11 and 10 keep the two rows together above cmux's program_status (2).
+# The initial newline never equals a real value, so the first prompt always
+# sets both rows.
+typeset -g _cmux_dir_status_last=$'\n' _cmux_branch_status_last=$'\n'
+function _cmux_dir_status() {
+  emulate -L zsh
+  [[ -n "$CMUX_WORKSPACE_ID" ]] && (( $+commands[cmux] )) || return
+  local dir="${${(D)PWD}:t}" branch
+  branch=$(command git symbolic-ref --quiet --short HEAD 2>/dev/null) \
+    || branch=$(command git rev-parse --short HEAD 2>/dev/null)
+  if [[ "$dir" != "$_cmux_dir_status_last" ]]; then
+    _cmux_dir_status_last="$dir"
+    command cmux set-status dir "$dir" --icon folder --priority 11 \
+      --workspace "$CMUX_WORKSPACE_ID" &>/dev/null &!
+  fi
+  if [[ "$branch" != "$_cmux_branch_status_last" ]]; then
+    _cmux_branch_status_last="$branch"
+    if [[ -n "$branch" ]]; then
+      command cmux set-status branch "$branch" --icon arrow.triangle.branch --priority 10 \
+        --workspace "$CMUX_WORKSPACE_ID" &>/dev/null &!
+    else
+      command cmux clear-status branch \
+        --workspace "$CMUX_WORKSPACE_ID" &>/dev/null &!
+    fi
+  fi
+}
+add-zsh-hook precmd _cmux_dir_status
+_cmux_dir_status
+
+# -----------
+# cmux tab title: git change state, branch and short hash
+# -----------
+# Port of the tmux pane-border-format (bin/tmux-pane-border). At the prompt the
+# terminal title reads "<state> <branch> [<short hash>]", where state is
+# x = conflicts, ? = untracked files, * = unstaged changes, + = staged changes
+# only, o = clean. In a linked worktree the branch reads
+# "<main worktree branch>|<branch>"; a detached HEAD shows no branch.
+# Outside a work tree the title is the directory name.
+# The title leaves the directory out inside a work tree: cmux 0.65.2 caps a pane
+# tab at 220pt (Bonsplit TabBarMetrics.tabMaxWidth, not configurable) and cuts
+# the tail of a longer title, and the sidebar "dir" row already shows it.
+# cmux shows the title on the pane's tab and as the workspace name in the
+# sidebar. mac/ghostty.conf turns Ghostty's own title hook off (no-title), so
+# preexec takes over its other half: a running command shows its command line.
+# git runs in a background process, so the prompt never waits for it. Its
+# result is written only while zle waits at the prompt, and preexec drops a
+# result that has not arrived, so a slow git status never overwrites the title
+# of a running command. Until it arrives, the prompt shows the last title
+# computed for the same directory.
+typeset -g _cmux_title_fd=0 _cmux_title_pwd='' _cmux_title_text=''
+function _cmux_title_emit() {
+  print -rn -- $'\e]2;'"${1//[[:cntrl:]]}"$'\a' >/dev/tty
+}
+function _cmux_title_git() {
+  emulate -L zsh
+  # ${PWD:t} is empty at /, so fall back to "/".
+  local title="${${${(D)PWD}:t}:-/}" raw line head branch main hash state=o
+  local -a info
+  local -i conflict=0 untracked=0 unstaged=0 staged=0
+  raw=$(command git --no-optional-locks status --porcelain=v2 --branch \
+    --ignore-submodules=dirty 2>/dev/null) || { print -r -- "$title"; return }
+  # https://git-scm.com/docs/git-status#_porcelain_format_version_2
+  for line in "${(@f)raw}"; do
+    case "$line" in
+      ('# branch.head '*) head="${line#'# branch.head '}" ;;
+      ('u '*) conflict=1 ;;
+      ('? '*) untracked=1 ;;
+      ([12]' '*)
+        [[ "${line[3]}" != . ]] && staged=1
+        [[ "${line[4]}" != . ]] && unstaged=1
+        ;;
+    esac
+  done
+  # Lines: git dir, common git dir, short hash (absent before the first commit).
+  info=("${(@f)$(command git rev-parse --path-format=absolute \
+    --git-dir --git-common-dir --short HEAD 2>/dev/null)}")
+  hash="${info[3]}"
+  if [[ "$head" != '(detached)' ]]; then
+    branch="$head"
+    if [[ "${info[1]}" != "${info[2]}" ]]; then
+      main=$(command git --git-dir="${info[2]}" symbolic-ref --quiet --short HEAD 2>/dev/null) \
+        && branch="${main}|${branch}"
+    fi
+  fi
+  if (( conflict )); then state=x
+  elif (( untracked )); then state='?'
+  elif (( unstaged )); then state='*'
+  elif (( staged )); then state=+
+  fi
+  title="$state"
+  [[ -n "$branch" ]] && title+=" ${branch}"
+  [[ -n "$hash" ]] && title+=" [${hash}]"
+  print -r -- "$title"
+}
+function _cmux_title_cancel() {
+  (( _cmux_title_fd )) || return 0
+  zle -F "$_cmux_title_fd" 2>/dev/null
+  exec {_cmux_title_fd}<&-
+  _cmux_title_fd=0
+}
+function _cmux_title_ready() {
+  emulate -L zsh
+  local title
+  IFS= read -r -u "$1" title
+  _cmux_title_cancel
+  [[ -n "$title" && "$title" != "$_cmux_title_text" ]] || return 0
+  _cmux_title_text="$title"
+  _cmux_title_emit "$title"
+}
+function _cmux_title_precmd() {
+  emulate -L zsh
+  _cmux_title_cancel
+  if [[ "$PWD" != "$_cmux_title_pwd" ]]; then
+    _cmux_title_pwd="$PWD"
+    _cmux_title_text="${${${(D)PWD}:t}:-/}"
+  fi
+  _cmux_title_emit "$_cmux_title_text"
+  exec {_cmux_title_fd}< <(_cmux_title_git)
+  zle -F "$_cmux_title_fd" _cmux_title_ready
+}
+function _cmux_title_preexec() {
+  emulate -L zsh
+  _cmux_title_cancel
+  _cmux_title_emit "$1"
+}
+if [[ -n "$CMUX_WORKSPACE_ID" ]]; then
+  add-zsh-hook precmd _cmux_title_precmd
+  add-zsh-hook preexec _cmux_title_preexec
+  _cmux_title_precmd
+fi
+
 # fzf
 eval "$(fzf --zsh)"
 

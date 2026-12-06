@@ -288,6 +288,12 @@ defaults write com.apple.dock wvous-br-modifier -int 0
 
 # --- Apps ---
 
+# cmux: 左サイドバーの最小幅 pt 120〜260 (default: 240)
+# 新しいウィンドウはこの幅で開く。cmux.json には対応する項目がない。
+# https://github.com/manaflow-ai/cmux/blob/v0.65.2.2/Sources/SessionPersistence.swift#L21-L28
+defaults read com.cmuxterm.app sidebarMinimumWidth
+defaults write com.cmuxterm.app sidebarMinimumWidth -float 160
+
 # TextEdit: プレーンテキストをデフォルトに (default: 1)
 # defaults read com.apple.TextEdit RichText
 # defaults write com.apple.TextEdit RichText -bool false
