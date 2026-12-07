@@ -48,6 +48,11 @@
           {
             "command": "bash ~/.claude/hooks/tmux-window-claude-status.sh notification",
             "type": "command"
+          },
+          {
+            "command": "bash ~/.claude/hooks/cmux-workspace-claude-status.sh notification",
+            "timeout": 5,
+            "type": "command"
           }
         ],
         "matcher": "permission_prompt"
@@ -58,6 +63,11 @@
         "hooks": [
           {
             "command": "bash ~/.claude/hooks/tmux-window-claude-status.sh thinking",
+            "type": "command"
+          },
+          {
+            "command": "bash ~/.claude/hooks/cmux-workspace-claude-status.sh thinking",
+            "timeout": 5,
             "type": "command"
           },
           {
@@ -82,6 +92,11 @@
         "hooks": [
           {
             "command": "bash ~/.claude/hooks/tmux-window-claude-status.sh notification",
+            "type": "command"
+          },
+          {
+            "command": "bash ~/.claude/hooks/cmux-workspace-claude-status.sh notification",
+            "timeout": 5,
             "type": "command"
           }
         ],
@@ -169,6 +184,11 @@
             "type": "command"
           },
           {
+            "command": "bash ~/.claude/hooks/cmux-workspace-claude-status.sh reset",
+            "timeout": 5,
+            "type": "command"
+          },
+          {
             "command": "bash ~/.claude/hooks/cleanup-short-sessions.sh",
             "type": "command"
           },
@@ -188,6 +208,11 @@
             "type": "command"
           },
           {
+            "command": "bash ~/.claude/hooks/cmux-workspace-claude-status.sh start",
+            "timeout": 5,
+            "type": "command"
+          },
+          {
             "command": "bash ~/.claude/hooks/turn-clock.sh reset",
             "type": "command"
           }
@@ -203,6 +228,11 @@
             "type": "command"
           },
           {
+            "command": "bash ~/.claude/hooks/cmux-workspace-claude-status.sh done",
+            "timeout": 5,
+            "type": "command"
+          },
+          {
             "command": "bash ~/.claude/hooks/turn-clock.sh stop",
             "type": "command"
           }
@@ -213,6 +243,11 @@
     "StopFailure": [
       {
         "hooks": [
+          {
+            "command": "bash ~/.claude/hooks/cmux-workspace-claude-status.sh done",
+            "timeout": 5,
+            "type": "command"
+          },
           {
             "command": "bash ~/.claude/hooks/turn-clock.sh stop",
             "type": "command"
@@ -226,6 +261,11 @@
         "hooks": [
           {
             "command": "bash ~/.claude/hooks/tmux-window-claude-status.sh thinking",
+            "type": "command"
+          },
+          {
+            "command": "bash ~/.claude/hooks/cmux-workspace-claude-status.sh thinking",
+            "timeout": 5,
             "type": "command"
           },
           {

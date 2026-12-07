@@ -37,6 +37,14 @@
     // Inert while compactAgentStatus is true.
     "notificationMessageLineLimit": 3
   },
+  "workspaceColors": {
+    // The default leftRail style paints the selected workspace with a solid,
+    // saturated accent fill. This swaps it for a faint accent wash with a
+    // hairline edge. Ignored when indicatorStyle is solidFill or a
+    // selectionColor is set.
+    // https://github.com/manaflow-ai/cmux/blob/v0.65.2.2/docs/customizing-appearance.md#workspace-and-notification-colors
+    "subtleSelection": true
+  },
   "shortcuts": {
     // tmux keybindings ported from .tmux.conf.osx (prefix C-s).
     // tmux window = cmux workspace, tmux pane = cmux pane,
