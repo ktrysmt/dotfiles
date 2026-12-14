@@ -5,115 +5,90 @@ run: Step 4 starts
 Step L0 as soon as it has launched the axis workers, and Step 4b starts Step L1
 for each candidate as it arrives. A deferred run (SKILL.md Step 4) comes here
 only at its trigger, the first finding it would fix. Every rule in SKILL.md
-still applies; the rules below add to them. A fixer reads only the Rules and
-the Fixer section of this file.
+still applies; the Rules below add to them. A fixer reads only `fixer.md`,
+never this file.
 
 The lookahead fixes every surviving finding once, combines the fixes in one
 worktree, and has reviewers who did not write the fixes review the fixed state
 once, along the same axes. The final report merges the original review with
 that review of the fixes.
 
-Why: a reviewer that only reads code stops at the first link of the chain. It
-proposes a fix without seeing what the fix breaks, the author applies it, and
-the next review round finds what the fix broke. Applying the fixes and reviewing
-the resulting state puts that next link in front of this review.
+Why a lookahead exists, and why each choice below was made, with the
+statistics behind them, is in `DESIGN.md`; no run reads it. These choices bind
+this file:
 
-These choices are deliberate:
-
-- Every surviving finding of a fixable severity is fixed; there is no count
-  limit. Fixable means high, medium or low, and on a PR-mode re-review only
-  high and medium, newly raised or still open (SKILL.md Step 4b). A candidate
-  rated nits (SKILL.md Severity) is not a finding and is never fixed: its fixer
-  is stopped as soon as the rating is known, like a refuted candidate's. On
-  PR #3857, 7 of 21 fixed findings would have been nits. A candidate whose
-  worker's severity is not fixable gets no fixer at dispatch; its fixer starts
-  only if its verification rates it fixable (SKILL.md Step 4b).
+- Every surviving finding of a fixable severity is fixed, with no count limit
+  (SKILL.md Step 4b). A candidate rated nits (SKILL.md Severity) is not a
+  finding and is never fixed. A candidate whose worker's severity is low or
+  nits gets its fixer only when its verification rates it fixable.
 - One pass, no loop. What the review of the fixes raises is reported as notes
-  for the fix, never fixed again. On PR #3857, the per-finding rounds of an
-  earlier design were projected at about 4 of the run's 5 hours.
-- No reproduction on base. Step 5 already verifies every finding's facts. On
-  PR #3857, a per-finding reproduction took 60 to 70 percent of each trial and
-  changed the outcome of 1 finding in 17.
+  for the fix, never fixed again.
+- No reproduction on base. Step 5 already verifies every finding's facts.
+- Items 4 to 6 of Step L0 (the checks, their baseline run, the combined
+  worktree) serve only a fix that exists, so they wait for the trigger.
 - One fixer per finding, all in parallel, each from base in its own worktree.
-  The fixes are combined with a three-way merge per file (`git merge-file`),
-  which combined 18 of PR #3857's 21 fixes where `git apply` in order combined
-  15. A fix that still conflicts is redone by its own fixer on top of the
-  combined state.
-- No stage waits longer than it must. A candidate's fixer starts when the
-  candidate arrives, in parallel with its verification, and a refuted
-  candidate's fix is discarded; on PR #3857, 6 of 27 candidates were dropped.
-  Fixes are combined as they finish. The reviewers of the fixes start reading
-  the change while the fixes are being made. The exception is a deferred run,
-  a light re-review (SKILL.md Step 4): it starts nothing here until a finding
-  it would fix is confirmed. Of the 6 re-reviews in
-  `~/.claude/pr-context/_stats` up to 2026-11-27 that changed at most 71
-  lines, 4 raised no finding and 2 raised one.
+  The fixes are combined with a three-way merge per file (`git merge-file`); a
+  fix that still conflicts is redone by its own fixer on top of the combined
+  state.
+- No stage waits longer than it must. The fixer of a candidate its worker
+  rated high or medium starts when the candidate arrives, in parallel with its
+  verification. Fixes are combined as they finish. The reviewers of the fixes
+  start when the first fix is ready to merge; a run that merges no fix
+  launches none and skips Step L3. A deferred run (SKILL.md Step 4) starts
+  nothing here until its trigger.
 - The reviewers of the fixes receive the state, the fix patches, the finding
-  list and this review's evidence, never the fixers' notes, so that the fixers'
-  reasoning does not anchor them. They still read the whole change, not only
-  the fixes.
+  list and this review's evidence, never the fixers' notes. They read the
+  files the fixes touch, with the callers and callees of the changed lines.
+  They read the whole outer change again only on a PR-mode re-review, whose
+  original review saw only the incremental diff or the interdiff (worker.md,
+  What to read). Step 9's `lookahead_misses` (pr-mode.md) counts what they
+  find beyond the fixes.
 
 ## Flow
 
 | Step | Starts when | Who | What |
 |---|---|---|---|
-| L0 | Step 4 has launched the axis workers; on a deferred run, the trigger (SKILL.md Step 4) | Main session | Base, run directory, outer change, checks, baseline, the combined worktree |
+| L0 | Items 1 to 3: Step 4 has launched the axis workers. Items 4 to 6: the trigger, the first candidate confirmed at a fixable rating (SKILL.md Step 4). A deferred run starts every item at the trigger | Main session | Base, run directory, outer change; then checks, baseline, the combined worktree |
 | L1 | Step 4b starts a candidate's fixer | One fixer per candidate | Fix it from base in its own worktree |
-| L1b | Step 4b starts the first fixer | Four new reviewers | Read the change ahead of the review of the fixes |
+| L1b | Step L2 is about to merge the first fix a fixer reports as `fixed` | Four new reviewers | Read the change ahead of the review of the fixes |
 | L2 | A candidate is verified and its fixer is done | Main session, one candidate at a time | Merge its fix into the combined worktree; a conflicting fix is redone by its fixer |
 | L2b | Every candidate is verified and merged or redone | Main session | Run the checks once on the combined state |
-| L3 | L2b is done | Main session, as a nested review | Review the fixed state along the same axes, verified like any review |
-| L4 | L3 is done | Main session | Integrate: a verdict per finding, and the misses of the original review |
+| L3 | L2b is done and at least one fix was merged; with no merged fix, it is skipped | Main session, as a nested review | Review the fixed state along the same axes, verified like any review |
+| L4 | L3 is done or skipped | Main session | Integrate: a verdict per finding, and the misses of the original review |
 | L5 | L4 is done | Main session | Leftovers |
 
 While waiting for any of the above, draft the report (see Waiting).
 
 ## Rules
 
-These bind the main session and every fixer.
+The Rules in `fixer.md` bind the main session and every fixer. Before Step L0,
+read them once, and nothing else of that file:
 
-- The user's working tree is never touched. Every edit happens inside a
-  worktree the lookahead created. The main session records
-  `git status --porcelain` of the user's working tree in Step L0 and again in
-  Step L5, and reports any difference.
-- Never commit, push, post, merge, or stash. Changes stay uncommitted; patches
-  are captured with `git diff`. A private index file under the run directory
-  (`GIT_INDEX_FILE=<file>`) is allowed; a worktree's own index is not changed.
-- Never delete anything: no `rm`, `rmdir`, `unlink`, `git clean`,
-  `git worktree remove`, or any other command whose purpose is deletion, even on
-  byproducts or scratch files.
-- Never install tools, packages or dependencies. A check that needs setup is
-  recorded as 実行できず with the exact setup command, unless the user passed
-  `--allow-setup` in this session. `--allow-setup` permits only the
-  repository's own documented setup command, only inside worktrees the
-  lookahead created. Pointing a check at a service already running locally,
-  through environment variables, installs nothing and is allowed; record the
-  variables.
-- Every worktree is new, holds one state, and is never reset or reused. It is
-  created inside the run directory, outside the repository. Do not use the
-  `Agent` tool's `isolation: "worktree"`: it branches from the session's own
-  repository, which may not be the target.
-- The combined worktree `wt-fix` is changed by one actor at a time: the main
-  session merging a fix, or one fixer redoing its fix. Never two at once.
-- A shell does not keep its directory between calls. Run every command in a
-  worktree as `cd <worktree> && ...`.
-- The shell may be zsh. Never name a shell variable `path`: zsh ties it to
-  `PATH`, and every later command in the loop then fails with "command not
-  found". Use a name such as `fp`.
-- Everything written outside a worktree goes under the run directory, in any
-  format except `.md`.
-- Long output goes to files: `<command> > <file> 2>&1; echo "exit=$?"`, then
-  read only the lines a decision needs with `grep -n`, `head`, `tail`,
-  `sed -n` or `wc -l`. Read further whenever those lines do not settle the
-  question.
-- Evidence: cite code as `path:line` and documents as `<full URL>`.
+```
+sed -n '/^## Rules$/,/^## Fixer$/{/^## Fixer$/!p;}' ~/.claude/skills/change-review/fixer.md
+```
 
 ## Step L0: Prepare (main session, while the axis workers run)
 
 Never wait for the axis workers here; Step 4b handles their outputs as they
-arrive, in between the items below. On a deferred run (SKILL.md Step 4), run
-items 1 to 3 at the trigger, start the triggering candidate's fixer (Step L1)
-and Step L1b, and run items 4 to 6 while they work.
+arrive, in between the items below. Items 1 to 3 are cheap and run first.
+Items 4 to 6 serve only a fix that exists, so they wait for the trigger: the
+first candidate whose verification ends CONFIRMED or SURVIVES and that Step 5c
+rates fixable (SKILL.md Step 4b). At the trigger, run item 6 first, because
+Step L2 needs `wt-fix` for the first merge, then items 4 and 5 while the fixers
+work.
+
+- Deferred run (SKILL.md Step 4): nothing has run yet. At the trigger, run
+  items 1 to 3, start the triggering candidate's fixer (Step L1), then run
+  items 6, 4 and 5 while it works.
+- With `trial:`, or after an unchanged PR (item 7), no candidate is verified,
+  so item 7 is the trigger: start Step L1 as item 7 says, then run items 6, 4
+  and 5.
+- No trigger (no candidate ended CONFIRMED or SURVIVES at a fixable rating, or
+  none was raised): there is nothing to combine. Run none of items 4 to 6 and
+  none of Steps L2 to L4, tell every reviewer Step L1b started, if any, to
+  stop with `SendMessage`, and go to Step L5. SKILL.md Step 7 reports the run
+  as `先読み: 対象なし`.
 
 1. Base, the state the findings are about:
    - PR mode: `headRefOid`. Confirm it resolves with
@@ -123,7 +98,8 @@ and Step L1b, and run items 4 to 6 while they work.
    - Code mode: the `rev` sha.
    - Local mode with `target: worktree`: a worktree starts from a commit and
      cannot hold the user's uncommitted changes, so nothing is fixed. Every
-     candidate goes under 未深掘り with that reason; skip Steps L1 to L4.
+     candidate goes under 未深掘り with that reason; skip items 4 to 6 and
+     Steps L1 to L4.
 2. Run directory: `<work dir>/lookahead/`. Repository: in PR mode, the local
    clone of the PR's base repository, whose `origin` is
    `https://github.com/<owner>/<repo>` with or without `.git`, or
@@ -136,22 +112,28 @@ and Step L1b, and run items 4 to 6 while they work.
      `git diff $(git merge-base origin/<baseRefName> <base sha>) <base sha> > <run dir>/outer.diff`.
    - Local mode: `<work dir>/diff.patch`.
    - Code mode: `<work dir>/files.txt`, the code under review.
-4. Checks: in PR mode, without `--no-cache` or `--fresh`, first try the list
-   an earlier run of this PR saved:
+4. Checks: create `git -C <repo> worktree add --detach <run dir>/wt-base <base sha>`
+   first (the deriver below reads in it, and item 5 runs the baseline in it).
+   In PR mode, without `--no-cache` or `--fresh`, try the list an earlier run of
+   this PR saved:
    `python3 -I ~/.claude/skills/change-review/scripts/checks_cache.py load ~/.claude/pr-context/<owner>__<repo>__<number>.checks.json <repo> <base sha> <run dir>/checks.json; echo "exit=$?"`.
    Exit 0 (`reuse`) means the files the list came from are unchanged at the
    base sha: take the checks from `<run dir>/checks.json`, each check running
-   its `command`, read no CI definition, and go to item 5. Otherwise derive
-   them: read the repository's CI definitions and task-runner files and list
-   the commands the project itself runs to build, lint and test. Record each
-   with the `path:line` it came from, and any condition under which CI runs it
-   (for example, only when certain paths change). Scope a command to the
-   affected area the way CI scopes it, and say so. Do not invent commands. If
-   none can be found, every check is 実行できず.
-5. Baseline: create `git -C <repo> worktree add --detach <run dir>/wt-base <base sha>`
-   and run every check once there. When CI scopes a check to an affected area,
-   run it once per distinct area the outer change touches. A fix that reaches
-   another area gets that area's baseline in Step L2b.
+   its `command`, read no CI definition, and go to item 5. Otherwise launch
+   one agent, the checks deriver, so that no CI definition enters the main
+   session's context. Launch it as Step L1 item 3 launches a fixer (`Agent`
+   tool, no `isolation`, `model: "sonnet"`, named teammate `la-checks`). Its
+   prompt carries only: "Read the section `Checks deriver` of
+   `~/.claude/skills/change-review/lookahead.md` (`sed -n '/^## Checks deriver$/,$p'`)
+   and follow it."; the repository's path, `<run dir>/wt-base` as the place to
+   read, and the output file `<run dir>/checks.json`. It is done when that file
+   exists and is non-empty. Read it with `jq`, only name, command, scope and
+   condition per check. A deriver that never completes leaves every check
+   実行できず, with the reason; never fill in a command. An empty `checks`
+   array means every check is 実行できず.
+5. Baseline: run every check once in `wt-base`. When CI scopes a check to an
+   affected area, run it once per distinct area the outer change touches. A fix
+   that reaches another area gets that area's baseline in Step L2b.
    - Output goes to `<run dir>/baseline/<check>.<scope>.out`.
    - A check is usable only if it runs to completion here. The failures it
      reports here are the baseline; only failures that are new in Step L2b
@@ -169,9 +151,10 @@ and Step L1b, and run items 4 to 6 while they work.
    scope, the status (usable or 実行できず), the exit code, the output path,
    the baseline failures, and for 実行できず the error and the setup command.
    When item 4 derived the checks, in PR mode without `--no-cache`, save them
-   for the next run: write `<run dir>/checks.json` with one `Write` call,
-   `{"pathspecs": [<every file and directory item 4 read or searched for checks>], "checks": [<per check: name, command (the one this item runs), replaces (the CI command it stands for, when this item replaced one), source path:line, condition>]}`,
-   then run
+   for the next run. First record in `<run dir>/checks.json`, with `jq`, what
+   this item changed: for each check whose comparison it replaced, set
+   `command` to the command it ran and `replaces` to the CI command it stands
+   for. Then run
    `python3 -I ~/.claude/skills/change-review/scripts/checks_cache.py save <run dir>/checks.json <repo> <base sha> ~/.claude/pr-context/<owner>__<repo>__<number>.checks.json`.
 6. Combined worktree: `git -C <repo> worktree add --detach <run dir>/wt-fix <base sha>`,
    then its private index:
@@ -180,14 +163,14 @@ and Step L1b, and run items 4 to 6 while they work.
    are known now, and none is verified again: the given findings, or the
    cache's fixable open findings that have no 修正の試行 row (pr-mode.md
    Step 2), normalized into the candidate shape of Step L1 with `jq`. Start
-   Steps L1 and L1b for all of them at once.
+   Step L1 for all of them at once.
 
 ## Step L1: Start a fixer (main session, per candidate)
 
 Step 4b dispatches each candidate that survives deduplication and the 根拠
 gate; dispatch starts its verification and, at the same moment, its fixer.
 All candidates of one axis output are started in a single message. A
-candidate whose worker's severity is not fixable is the exception: its fixer
+candidate whose worker's severity is low or nits is the exception: its fixer
 starts only when its verification rates it fixable (SKILL.md Step 4b).
 
 1. Record the candidate in `<run dir>/input.json`, a JSON array rewritten with
@@ -205,10 +188,10 @@ starts only when its verification rates it fixable (SKILL.md Step 4b).
    Teams is unavailable (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` unset) or this
    session is itself a teammate, use plain `Agent` calls and keep each agent's
    id for `SendMessage`. The prompt carries:
-   - "Read `~/.claude/skills/change-review/lookahead.md`: its Rules and its
-     Fixer section. You are the fixer for finding <id>. Your worktree is
-     <path>. Run every command as `cd <path> && ...`, and never write outside
-     it except under the run directory."
+   - "Read `~/.claude/skills/change-review/fixer.md` in full. You are the
+     fixer for finding <id>. Your worktree is <path>. Run every command as
+     `cd <path> && ...`, and never write outside it except under the run
+     directory."
    - The candidate's id and the path of `<run dir>/input.json`; the fixer
      reads its candidate there.
    - The base sha, the run directory, the context file path with the
@@ -227,12 +210,14 @@ is relaunched as a new agent with the same prompt plus that instruction. A
 fixer that never completes: its candidate gets status `not-fixed` with the
 reason 修正が完了しなかった; never fill in a fix.
 
-## Step L1b: Start the reviewers of the fixes early (main session, once)
+## Step L1b: Start the reviewers of the fixes (main session, once)
 
-When Step 4b starts the first fixer of this run, or Step L0 item 7 starts
-the first one, launch the nested review's four axis workers, all in a
-single message, with `model: "sonnet"` (SKILL.md Hard rules), as named
-teammates `la-axis1-security`, `la-axis2-consistency`,
+Step L2 starts this step, before it merges the first fix of the run (a fix
+whose fixer reports `fixed`). It does not start with the first fixer: that
+fixer's finding may still be refuted, rated nits, or end `not-fixed`, and a
+run in which no fix is merged has no use for the reviewers (Step L3). Launch
+the nested review's four axis workers, all in a single message, with
+`model: "sonnet"` (SKILL.md Hard rules), as named teammates `la-axis1-security`, `la-axis2-consistency`,
 `la-axis3-robustness` and `la-axis4-ops` (append the run id if a name is
 taken; with plain `Agent` calls, keep their ids). At light depth (pr-mode.md
 Step 2b) launch one worker instead, `la-axis-all`, owning every axis. They are
@@ -241,13 +226,18 @@ carries:
 
 - "You will review, along the axis below, a set of fixes that will be applied
   on top of <target identifier>. The fixes are not ready yet. Until they are,
-  prepare: read the context file <path> first, then the whole change under
-  review — <outer change path> — and the files it touches under <post-change
-  tree>, as fully as your axis needs. Write no findings yet. Write nothing
-  except notes in your scratch directory `<run dir>/review/<your name>-scratch/`.
-  Never run `rm`, `rmdir`, `unlink`, `git clean` or any other deleting
-  command. Then end your turn with the single line `ready`: a message will
-  give you the fixes and the rest of your instructions."
+  prepare: read the context file <path> first, then <what to read>, as fully
+  as your axis needs. Write no findings yet. Write nothing except notes in
+  your scratch directory `<run dir>/review/<your name>-scratch/`. Never run
+  `rm`, `rmdir`, `unlink`, `git clean` or any other deleting command. Then end
+  your turn with the single line `ready`: a message will give you the fixes
+  and the rest of your instructions."
+- <what to read> follows question 4 of Step L3. On a PR-mode re-review: "the
+  whole change under review — <outer change path> — and the files it touches
+  under <post-change tree>". On a first review, in local mode and in code
+  mode: "the files the first fix touches, listed in <its patch path>, under
+  <post-change tree>, with the callers and callees of the lines it changes;
+  the message will name the files of the other fixes".
 - The axis it owns, or every axis at light depth, quoted from SKILL.md Step 3.
 
 The post-change tree is `<work dir>/tree` in PR mode and code mode, and `repo`
@@ -260,63 +250,13 @@ When the run escalates from light to full (SKILL.md Step 4b) after
 launch the four per-axis reviewers as above, and rewrite `warm.json` per axis
 number. When it escalates before this step starts, this step launches the four.
 
-## Fixer
-
-You fix one finding, from base, in your own worktree. Fix only: do not review,
-do not reproduce the finding on base, and do not run the repository's checks.
-The main session combines every fix and runs the checks once on the combined
-state.
-
-1. Confirm `git rev-parse HEAD` equals the base sha.
-2. Read your candidate from the input file:
-   `jq -c '.[] | select(.id == "<id>")' <run dir>/input.json`. Read the cited
-   lines, the code they call and the code that calls them, as far as the fix
-   needs. Implement `fix`; when it is null, implement the most direct fix the
-   claim implies and label it 試行者の案.
-3. Make the smallest change that does it. Do not reformat or touch anything the
-   fix does not need, even when an editor hook asks for it; record the hook's
-   message instead. Never delete a test, remove an assertion, or loosen an
-   expectation.
-4. When the fix needs a change outside the worktree (another repository, the PR
-   description, a team process), make no edit. Record status `not-fixed` and
-   the reason.
-5. Save your patch to `<run dir>/<id>.patch`: `git diff <base sha>`, followed by
-   `git diff --no-index -- /dev/null <file>` for each path from
-   `git ls-files --others --exclude-standard`. Exit code 1 from `--no-index`
-   means "differences found". Record `git diff --name-only <base sha>` plus
-   those paths as your files.
-6. Write `<run dir>/<id>.notes.json`: a one-line description of the change, the
-   reasoning, and the alternatives you rejected. The notes are never shown to
-   the reviewers of the fixes.
-7. As the final action, write `<run dir>/<id>.fix.json` with one `Write` call:
-   the id, the worktree, status (`fixed` or `not-fixed`), the patch path or
-   null, the files, `trial_proposal` (true when the fix is 試行者の案), the
-   reason for `not-fixed`, the notes path, and `hook_messages`. Then end your
-   turn with the single line `done <output path>` and nothing else: the main
-   session reads your files, and anything added to the message only costs its
-   context. The same holds after a Redo.
-
-The main session may message you afterwards:
-
-- Stop: your finding was refuted, judged out of scope, or rated nits. Stop at
-  once and write nothing more.
-- Redo: your fix conflicted with the fixes already combined. Re-apply the same
-  fix, keeping its intent, in the combined worktree the message names, on top
-  of its current state; leave every other change there as it is. Then, with
-  `GIT_INDEX_FILE=<run dir>/fix.index`, run `git add --intent-to-add <path>`
-  for each path from `git ls-files --others --exclude-standard`, and write
-  `git diff > <run dir>/<id>.redo.patch`; the private index holds the state
-  before your redo, so this patch holds only your change. As the final action,
-  write `<run dir>/<id>.redo.json` with one `Write` call: status (`fixed` or
-  `not-fixed`), the patch path or null, the files, the reason for `not-fixed`,
-  and `hook_messages`. When the intent cannot be kept on top of the other
-  fixes, make no edit and report `not-fixed` with the counterpart's id.
-
 ## Step L2: Merge each fix as it is ready (main session, one at a time)
 
 A candidate is ready when its verification ended CONFIRMED or SURVIVES and its
 fixer's output file exists. Merge ready candidates one at a time, in the order
-they became ready; while a redo runs, hold further merges.
+they became ready; while a redo runs, hold further merges. Before merging the
+first candidate whose fixer reports `fixed`, start Step L1b, once; a run that
+never has such a candidate starts no reviewer of the fixes.
 
 1. `not-fixed`: nothing to merge; record it.
 2. Try the patch as is:
@@ -341,8 +281,8 @@ they became ready; while a redo runs, hold further merges.
 4. Redo a conflict at once, before the next merge:
    - Snapshot the current state into the private index:
      `cd <run dir>/wt-fix && GIT_INDEX_FILE=<run dir>/fix.index git add -A`.
-   - Send the fixer, with `SendMessage`, the Redo instruction of the Fixer
-     section, the path of `wt-fix`, and the conflict record. A fixer that
+   - Send the fixer, with `SendMessage`, the Redo instruction of `fixer.md`,
+     the path of `wt-fix`, and the conflict record. A fixer that
      cannot be reached is relaunched as a new agent with its Step L1 prompt
      plus the Redo instruction; its patch file shows what it did.
    - Wait for `<run dir>/<id>.redo.json`. `not-fixed` leaves the conflict
@@ -353,8 +293,9 @@ they became ready; while a redo runs, hold further merges.
 
 ## Step L2b: Run the checks once (main session)
 
-Starts when every axis output is processed, every candidate is verified, and
-every surviving candidate is merged, redone, or `not-fixed`.
+Starts when every axis output is processed, every candidate is verified, every
+surviving candidate is merged, redone, or `not-fixed`, and the baseline of
+Step L0 item 5 is complete.
 
 1. Before and after the runs, write
    `git status --porcelain --ignored --untracked-files=all` of `wt-fix` to a
@@ -381,20 +322,29 @@ every surviving candidate is merged, redone, or `not-fixed`.
    mode, add every row of the cache, whatever its status:
    `python3 -I <skill>/scripts/cache_rows.py <cache file> > <run dir>/cache-rows.jsonl`
    (`<skill>` is `~/.claude/skills/change-review`). Build the file with `jq`,
-   without printing the rows.
+   without printing the rows. Skip this item when `merges.json` records no
+   merged candidate: Step L3 does not run, and nothing else reads the file.
 7. Write `<run dir>/fixes.json`, the nested review's `fixes:` file: per merged
    candidate, its `id`, `location`, `claim`, `patch` (from `merges.json`), and
    `evidence`: what this review already established for it — its 根拠, its
    Step 5a command and output path, or its refuter's output file. Build it with
    `jq` from `<work dir>/candidates.json` and `merges.json`. Nothing from the
-   notes files goes into it.
+   notes files goes into it. With no merged candidate the file is `[]`, and
+   Step L3 is skipped.
 
 ## Step L3: Review the fixes (main session, nested review)
 
-Run a nested review: follow SKILL.md from Step 0 to Step 7 again, as a separate
-run, with these local-mode fields. Do not invoke the `Skill` tool for it. Do
-not pass the notes files, or anything taken from them, to its workers or
-refuters.
+Skip this step when `<run dir>/fixes.json` is `[]`: every surviving candidate
+is `not-fixed` or has a conflict left open, or none survived. There is no fix to
+review, and questions 1 to 3 below would have nothing to ask. Tell each
+reviewer Step L1b launched (the names or ids in `warm.json`; the
+file does not exist when Step L1b never started) to stop with `SendMessage`,
+write no `review.json`, and go to Step L4.
+
+Otherwise run a nested review: follow SKILL.md from Step 0 to Step 7 again, as
+a separate run, with these local-mode fields. Do not invoke the `Skill` tool
+for it. Do not pass the notes files, or anything taken from them, to its
+workers or refuters.
 
 - `repo:` `<run dir>/wt-fix`
 - `base:` the base sha
@@ -421,10 +371,18 @@ refuters.
      assumption another one relies on? Tag such an issue with every fix id
      involved. The mechanical result of combining them, with the merges, the
      open conflicts and the check results, is `<run dir>/combined.json`."
-  4. "Read the whole outer change, <outer change path>, in its fixed state
-     under `repo`, not only the fixes, and report every issue you observe
-     there, including any the original review missed. Leaving one out because
-     it would cost someone more work is a defect of the review."
+  4. On a PR-mode re-review: "Read the whole outer change, <outer change
+     path>, in its fixed state under `repo`, not only the fixes, and report
+     every issue you observe there, including any the original review missed.
+     Leaving one out because it would cost someone more work is a defect of
+     the review."
+     On a first review, in local mode and in code mode: "Read the files the
+     fixes touch in their fixed state under `repo`, with the callers and
+     callees of the lines the fixes changed, and report every issue you
+     observe in them, including any the original review missed in the change
+     it covered, <outer change path>. Read no further than those files.
+     Leaving one out because it would cost someone more work is a defect of
+     the review."
   5. "Each entry of the fixes file carries the evidence the original review
      already established. Reuse it; look up only what a fix newly relies on."
 
@@ -449,7 +407,9 @@ existing and being non-empty.
 | None of the above | 残す | The tested fix as the recommended 修正案, with its patch path |
 
    An issue with `base_holds` 不明 is treated as a side effect; say that it is
-   不明.
+   不明. With Step L3 skipped there is no `review.json`: read it as an empty
+   array. Every candidate is then `not-fixed` or has a conflict left open, so
+   each is 人に返す by the first row, and item 2 has nothing to examine.
 2. Misses of the original review: every review issue that is not NITS and
    whose `fix_ids` is empty, or whose `base_holds` is はい and whose
    `still_present` is null. The nested
@@ -474,9 +434,11 @@ existing and being non-empty.
 6. Write `<run dir>/outlook.json`: the fixes that combined, the open conflicts,
    each check's result on the combined state against the baseline, and every
    issue the review of the fixes left open. This is the forecast of what the
-   next review round will raise.
+   next review round will raise. With Step L3 skipped, it holds only the open
+   conflicts and the `not-fixed` candidates: nothing was combined or reviewed.
 7. Complete the report draft (see Waiting): report `outlook.json` in the
-   closing section 全修正後の見通し, and every check marked 実行できず in
+   closing section 全修正後の見通し (with Step L3 skipped, only the one line
+   that SKILL.md Step 7 gives for it), and every check marked 実行できず in
    実行できなかった確認.
 8. In PR mode, add one 修正の試行 row per candidate in Step 9 (pr-mode.md).
 
@@ -501,8 +463,8 @@ for the parts of the final report that no later step changes:
 1. Record `git -C <repo> status --porcelain` again and report any difference
    from Step L0. There should be none.
 2. List the worktrees with `git -C <repo> worktree list --porcelain`: the ones
-   under the run directory, that is `wt-base`, `wt-fix` and every `wt-<id>`,
-   discarded candidates included.
+   under the run directory, that is `wt-base` and `wt-fix` (both exist only
+   once the trigger ran) and every `wt-<id>`, discarded candidates included.
 3. For the report's 後片付け section, give the exact command for each, with
    real paths, and do not run it:
    `git -C <repo> worktree remove --force <path>` (force, because the worktrees
@@ -512,3 +474,21 @@ for the parts of the final report that no later step changes:
    holds every merged fix and the checks' byproducts. If a reboot or cleanup
    has already removed the run directory, the command is
    `git -C <repo> worktree prune` instead.
+
+## Checks deriver
+
+You list the commands a project runs to build, lint and test, from its CI
+definitions. Read nothing outside the worktree your prompt names, change
+nothing in it, and never delete or install anything.
+
+1. Read the repository's CI definitions and task-runner files in that
+   worktree.
+2. List the commands the project itself runs to build, lint and test. Record
+   each with the `path:line` it came from, and any condition under which CI
+   runs it (for example, only when certain paths change). Scope a command to
+   the affected area the way CI scopes it, and say so. Do not invent commands.
+   When none can be found, the list is empty.
+3. As the final action, write the output file with one `Write` call:
+   `{"pathspecs": [<every file and directory you read or searched for checks, relative to the repository root; never empty, even when no check was found>], "checks": [<per check: name, command, source path:line, condition, scope>]}`.
+   Then end your turn with the single line `done <output path>` and nothing
+   else.

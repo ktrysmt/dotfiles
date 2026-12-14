@@ -23,13 +23,17 @@ repository.
 
 | Path | Holds | Read by the main session |
 |---|---|---|
-| `<owner>__<repo>__<number>.md`, the cache file | The frontmatter, the `open` findings, 確定した設計判断, 他レビュアの指摘, 未解決の疑問 | In full, in Step 1 |
-| `<owner>__<repo>__<number>.history/<run id>.md`, the history directory | One file per run: the rows that run closed, and its 修正の試行 rows. Written once, never edited | Never whole: by `grep -nF` per candidate (SKILL.md Step 6) and through `<skill>/scripts/cache_rows.py` |
+| `<owner>__<repo>__<number>.md`, the cache file | The frontmatter, the `open` findings, 確定した設計判断, the 他レビュアの指摘 rows with no outcome yet, the 未解決の疑問 items still unanswered | In full, in Step 1 |
+| `<owner>__<repo>__<number>.history/<run id>.md`, the history directory | One file per run: the findings, 他レビュアの指摘 rows and 未解決の疑問 items that run closed, and its 修正の試行 rows. Written once, never edited | Never whole: by `grep -nF` per candidate (SKILL.md Step 6) and through `<skill>/scripts/cache_rows.py` |
 | `_stats/<owner>__<repo>__<number>__<run id>.json` | One record per run (Step 9), the input of the light-depth threshold | Never: `<skill>/scripts/threshold.py` reads it |
 | `<owner>__<repo>__<number>.checks.json` | The check commands the lookahead derived from the repository's CI definitions, with the listing of the files they came from (lookahead.md Step L0) | Never: `<skill>/scripts/checks_cache.py` reads and writes it |
 
 The cache file stays small however many rounds a PR goes through, because a
-row leaves it the moment it is closed. The history keeps every closed row, so
+row or item leaves it the moment it is closed: a finding when its status is no
+longer `open`, a 他レビュアの指摘 row when its 統合結果 records an outcome, a
+未解決の疑問 item when it is answered or no longer asks anything (Step 9
+item 3). Only 確定した設計判断 is never pruned: it is what keeps an agreed point
+from being raised again. The history keeps every closed row and item, so
 nothing is ever lost.
 
 A v1 cache (Step 1 item 5) of an open PR can be migrated before its next
@@ -54,6 +58,12 @@ applies this rule; use it rather than reading rows yourself:
 - `... --trials` — the 修正の試行 rows.
 - `... --count` — the number of distinct finding ids, trial ids and other
   reviewers' rows, for Step 9's check.
+- `... --digest --paths-file <file>` — the dedup digest that SKILL.md Step 4
+  hands to the agents instead of the cache: one tab-separated line (id,
+  file:line, status, the first 80 characters of the 要旨) per finding row of any
+  status, history included, whose file:line contains a line of `<file>`, or
+  names that path by an abbreviation (`OPERATION:137`). `--path <text>`,
+  repeatable, filters the same way, with or without `--digest`.
 
 ## Step 1: Load the cache
 
@@ -64,7 +74,10 @@ applies this rule; use it rather than reading rows yourself:
    at full depth. Step 9 still writes back without losing any existing row.
 4. Otherwise Read the cache file in full if it exists; it is the dedup context
    with its history directory (SKILL.md Step 4). If it does not exist, this is
-   a first review: full fetch. Never Read the history directory whole.
+   a first review: full fetch. Never Read the history directory whole. A v2
+   cache written before Step 9 pruned 他レビュアの指摘 and 未解決の疑問 can
+   still hold closed rows and items: read it in full this once, and Step 9
+   moves them to history.
 5. Schema: a cache file whose frontmatter has `schema_version: 2` follows the
    schema below. One without it was written by an earlier version of this
    skill (v1): the file holds every row, closed ones included, possibly in
@@ -80,6 +93,11 @@ The cache file is exactly this Markdown structure. Keep the section headings and
 the table columns unchanged so later runs can parse it. Write every `|` inside
 a table cell as `\|`: an unescaped one splits the cell and shifts the columns
 after it, and `cache_rows.py` then has to locate them, warning when it cannot.
+Write every `file:line` cell as the file's path relative to the repository
+root, exactly as the diff names it, then `:` and the line; never an
+abbreviation such as `OPERATION:137`. The agents and SKILL.md Step 6 look rows
+up by that path; `cache_rows.py` still matches the abbreviations that earlier
+runs wrote.
 
 ```markdown
 ---
@@ -123,7 +141,9 @@ design_docs:
 ```
 
 The cache file's 既出の指摘 holds only `open` rows. A history file holds the
-same 既出の指摘 table for the rows its run closed, and a 修正の試行 table:
+same 既出の指摘 table for the rows its run closed, a 修正の試行 table, and the
+他レビュアの指摘 rows and 未解決の疑問 items its run closed (Step 9 item 3), each
+under the heading and table header the cache file uses:
 
 ```markdown
 ## 既出の指摘
@@ -136,6 +156,16 @@ same 既出の指摘 table for the rows its run closed, and a 修正の試行 ta
 | trial | finding | 回数 | 判定 | 連鎖(1行) | 記録 |
 |---|---|---|---|---|---|
 | T-001 | F-002 | 1 | 修正案を直す | 修正で X の前提が崩れる。修正のレビューが副作用として指摘 | <results.json のパス> |
+
+## 他レビュアの指摘
+
+| reviewer | file:line | 要旨 | 我々の指摘との関係 | 統合結果 |
+|---|---|---|---|---|
+| @someone | path/to/file.go:88 | ... | F-003 と同旨 | F-003 を取り下げ |
+
+## 未解決の疑問
+
+- <item moved verbatim from the cache file>
 ```
 
 status vocabulary (fixed, do not invent new values):
@@ -349,26 +379,40 @@ destroyed the accumulated 既出の指摘 history.
    - every row whose latest version changes without leaving history: an
      unverified `nits` row that a candidate of this run matched (SKILL.md
      Step 6), with that candidate's outcome; a closed row posted in Step 8;
+   - every 他レビュアの指摘 row and 未解決の疑問 item that is closed once this
+     run's entries are applied, moved verbatim, whether an earlier run left it
+     in the cache file or this run adds it. A 他レビュアの指摘 row is closed
+     when its 統合結果 records an outcome: the author addressed or answered the
+     point, or it was merged into one of our findings or made us withdraw one.
+     A row that records a wait, or has an empty 統合結果, stays. A 未解決の疑問
+     item is closed when its question is answered (`決着`), or when it records
+     what an earlier run did or found instead of asking anything. An
+     unanswered item (`未検証`, `未回答`, `一部決着`) stays.
    - the 修正の試行 rows of this run's lookahead, one per candidate
      (lookahead.md Step L4).
-   Leave out a section that would be empty, and the file when both are. A
+   Leave out a section that would be empty, and the file when all are. A
    `--fast` run writes no 修正の試行 row, so a later run without `--fast` on the
-   same head runs the lookahead on its fixable open findings (Step 2).
+   same head runs the lookahead on its fixable open findings (Step 2). Write
+   this file before item 4 removes anything from the cache file.
 4. The cache file (v2), with `Edit`: set `last_reviewed_head_sha`,
    `last_reviewed_base_sha` (the new base of Step 2), `last_reviewed_at` and
    the three `last_seen_*_id` values; on a run at full depth, escalated runs
    included, also `last_full_review_head_sha` and `last_full_review_base_sha`; set
-   `design_docs` to the versions of Step 2b item 4. Remove the rows that item 3
-   moved to history, update the remaining open rows, append the new open
+   `design_docs` to the versions of Step 2b item 4. Remove the rows and items that
+   item 3 moved to history, update the remaining open rows, append the new open
    findings with fresh ids and their severity, and add any new entries under
-   確定した設計判断, 他レビュアの指摘 and 未解決の疑問. A brand-new cache is
-   written once with `Write`, already in v2. A candidate dropped as 根拠不足
+   確定した設計判断, 他レビュアの指摘 and 未解決の疑問, except the rows and
+   items that item 3 already wrote to history. A brand-new cache is written
+   once with `Write`, already in v2. A candidate dropped as 根拠不足
    (SKILL.md Step 4b) gets no row.
 5. Count after, the same way, and compare with item 1 (on a migration, count
    the `.bak` copy as before). Each after-count must be greater than or equal
    to its before-count. If any is lower, the write lost rows: restore them from
    the history file, the `.bak` copy or the before-count's source before
-   continuing.
+   continuing. The reviewers count includes the history files, so a moved
+   他レビュアの指摘 row leaves it unchanged. `--count` does not cover 未解決の疑問
+   items: also confirm that every item that item 4 removed is in this run's
+   history file.
 6. Statistics, on every run that reached SKILL.md Step 4: write
    `~/.claude/pr-context/_stats/<owner>__<repo>__<number>__<run id>.json` with
    one `Write` call:
@@ -383,24 +427,29 @@ destroyed the accumulated 既出の指摘 history.
     "candidates": 0, "findings_total": 0,
     "findings": {"high": 0, "medium": 0, "low": 0},
     "nits": 0, "refuted": 0, "out_of_scope": 0, "suppressed": 0,
-    "ungrounded": 0, "source": "run"}
+    "ungrounded": 0, "lookahead_misses": 0, "source": "run"}
    ```
 
    `depth`, `escalated` and `deferred` are the final values of `depth.json`;
    `deferred` is false when it has no such key. `lookahead` is `ran` when
-   SKILL.md Step 6b ran, `none` for a deferred run without a trigger, and
-   `fast` with `--fast`. `workers` is 1 at light depth, and 5 for an escalated
+   SKILL.md Step 6b ran, `none` for a run without a trigger (SKILL.md
+   Step 4), and `fast` with `--fast`. `workers` is 1 at light depth, and 5 for an escalated
    run. An escalated run counts as
-   full in `threshold.py`, so an escalation for two or more findings lowers the
-   threshold. `lines` and `files` are the size of
+   full in `threshold.py`, so an escalation for two or more findings counts against
+   the threshold. `lines` and `files` are the size of
    `diff.patch` (the `lines=` and `files=` values in `diff.stat`, or
    `git apply --numstat` on a full diff); `cumulative_lines` is Step 2b's measure, when it ran; `candidates` counts
    what the axis workers raised, before deduplication; `findings_total` and
    the counts after it are this run's summary line (SKILL.md Step 7), for the
-   original review only, not the review of the fixes. `threshold.py` learns
+   original review only, not the review of the fixes. `lookahead_misses` is
+   the number of misses of the original review that Step L4 item 2 reported
+   as new findings (source 修正のレビュー); it is 0 when `lookahead` is not
+   `ran`. It measures what the review of the fixes finds beyond the fixes
+   (lookahead.md Step L3 question 4). `threshold.py` learns
    only from re-reviews at full depth, so every run's record matters: a full
    run above the threshold is what lets the threshold grow, and a full run at
-   or below it that raised two or more findings lowers it.
+   or below it that raised two or more findings lowers it once such runs pass
+   20% of the full re-reviews up to that size.
 
 Recording the rejections is the highest-value part of this step, not
 bookkeeping. A `withdrawn` row with its refuting evidence is what stops the next

@@ -21,6 +21,7 @@
   - Fit each reply on one screen (about 100 lines). If it does not fit, give the conclusion and the next action first, then cut the details or move them to a file.
   - Never drop the actor or the object of a sentence. Omit only the actor of a sentence about your own action, and an object named in the same or the previous sentence.
   - Say what a term or file refers to on its first use in a reply. Do not explain background, definitions or reasoning the user did not ask for.
+  - Refer to a thing by its name, never only by its relation to another thing (child, parent), its position (the table above, the previous reply) or a bare number (step 3 written as "3"). Details for Japanese text: 物の指し方 in `~/.claude/rules/japanese.md`.
   - Show structure, order, branching and correspondence as a diagram or table that reads on its own, title and legend included. Use headings, tables and lists only for such content. List three or more parallel items as bullets.
   - Never put line breaks or lists inside a Markdown table cell in chat replies. Move a row that needs several items out of the table, under a short heading with the items as a list.
   - Assert what you know. Hedge only where uncertainty is real, and say what it hinges on.

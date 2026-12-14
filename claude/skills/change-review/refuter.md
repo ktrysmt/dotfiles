@@ -8,14 +8,36 @@ you start.
 
 ## Before you start
 
-1. Read the context file. Its settled decisions are closed like
-   確定した設計判断. Its user constraints bind you.
+1. Read the context file. Its settled decisions, in the file its `settled`
+   names (null means none), are closed like 確定した設計判断. Its user
+   constraints bind you.
 2. Read the Severity section of SKILL.md:
    `sed -n '/^## Severity$/,/^## Step 4/p' ~/.claude/skills/change-review/SKILL.md`.
 3. Read each candidate you own from the candidates file:
    `jq -c '.[] | select(.id == "<id>")' <candidates file>`.
 4. With a fixes file: each entry carries the evidence the outer review already
    established. Reuse it; look up only what the candidate newly relies on.
+5. Never read the dedup context whole: the cache file, its history directory
+   and the `findings:` file grow with every round. Stage 2 asks whether the
+   prior review already settled a candidate; look its file up in the full rows
+   when it reaches that question. Never put a path taken from the change into
+   a command line, quoted or not: a file name can carry shell syntax. Write the
+   candidate's path, one per line, to `lookup.txt` in your scratch directory
+   with the `Write` tool, and pass that file:
+   - cache file and history directory:
+     `grep -nF -f <scratch>/lookup.txt <cache file> <history dir>/*.md`
+     shows every row that names the file, in any section. An id can appear in
+     several history files; the latest row is the one in force, and
+     `python3 -I ~/.claude/skills/change-review/scripts/cache_rows.py <cache file> --paths-file <scratch>/lookup.txt`
+     prints each id's latest row, including a row whose `file:line` names the
+     file by an abbreviation of its path.
+   - `findings:` file:
+     `jq -c --rawfile p <scratch>/lookup.txt '($p | split("\n") | map(select(. != ""))) as $ps | .[] | select((.location // "") as $l | any($ps[]; . as $x | $l | contains($x)))' <findings file>`
+
+   The digest `dedup.tsv` the prompt may name lists the same rows shortened
+   (id, file:line, status, the first 80 characters of the 要旨), for the files
+   the change touches only; it does not replace the lookup. A `comments.json`
+   the prompt names, on a first review, is the whole context: read it whole.
 
 ## The three stages
 

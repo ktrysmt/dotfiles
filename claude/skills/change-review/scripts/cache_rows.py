@@ -18,10 +18,20 @@ v1); a trial row around its 連鎖 cell. A row that cannot be read that way is
 read by position, with a warning on stderr.
 
 Usage:
-  cache_rows.py CACHE_MD [--history DIR] [--path TEXT] [--status S1,S2] [--trials] [--count]
+  cache_rows.py CACHE_MD [--history DIR] [--path TEXT]... [--paths-file FILE]
+                [--status S1,S2] [--trials] [--count] [--digest]
+
+--path may be repeated, and --paths-file reads one TEXT per line; a row is kept
+when its file:line contains any of them, or when the file part of its
+file:line (before the first colon), three characters or longer, is contained in
+any of them: earlier runs wrote abbreviations such as `OPERATION:137` for a
+long path. A --paths-file with no line keeps no row.
 
 Output: one compact JSON object per line. --count prints one JSON object with
 the number of distinct finding ids, trial ids and other-reviewer rows.
+--digest prints one tab-separated line per finding row instead: id, file:line,
+status and the first 80 characters of the 要旨. It is the dedup digest that
+SKILL.md Step 4 hands to the agents, who look single rows up with --path.
 Schema v1 caches (no severity column, no history directory) are read too.
 """
 import argparse
@@ -221,15 +231,27 @@ def collect(cache, history, want):
     return reviewers if want == "reviewers" else list(resolved.values())
 
 
+def names_path(location, paths):
+    """True when a row's file:line names one of the paths, in full or by an abbreviation."""
+    head = location.split(":", 1)[0].strip()
+    return any(p in location or (len(head) >= 3 and head in p) for p in paths)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cache")
     ap.add_argument("--history")
-    ap.add_argument("--path", help="keep rows whose file:line contains this text")
+    ap.add_argument("--path", action="append", default=[],
+                    help="keep rows whose file:line contains this text; repeatable")
+    ap.add_argument("--paths-file", help="a file with one --path text per line")
     ap.add_argument("--status", help="comma-separated statuses to keep")
     ap.add_argument("--trials", action="store_true")
     ap.add_argument("--count", action="store_true")
+    ap.add_argument("--digest", action="store_true",
+                    help="print id, file:line, status and the first 80 characters of the 要旨, tab-separated")
     a = ap.parse_args()
+    if a.digest and (a.trials or a.count):
+        ap.error("--digest cannot be combined with --trials or --count")
     if not os.path.exists(a.cache) and not history_files(a.cache, a.history):
         print(f"no cache: {a.cache}", file=sys.stderr)
         return 2
@@ -241,13 +263,21 @@ def main():
         }))
         return 0
     rows = collect(a.cache, a.history, "trials" if a.trials else "findings")
-    if a.path:
-        rows = [r for r in rows if a.path in r.get("location", "")]
+    paths = list(a.path)
+    if a.paths_file:
+        with open(a.paths_file, encoding="utf-8") as fh:
+            paths += [ln.strip() for ln in fh if ln.strip()]
+    if a.path or a.paths_file:
+        rows = [r for r in rows if names_path(r.get("location", ""), paths)]
     if a.status:
         keep = set(a.status.split(","))
         rows = [r for r in rows if r.get("status") in keep]
     for r in rows:
-        print(json.dumps(r, ensure_ascii=False))
+        if a.digest:
+            cells = [r.get("id", ""), r.get("location", ""), r.get("status", ""), r.get("claim", "")[:80]]
+            print("\t".join(re.sub(r"\s+", " ", c) for c in cells))
+        else:
+            print(json.dumps(r, ensure_ascii=False))
     return 0
 
 

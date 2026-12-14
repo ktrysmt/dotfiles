@@ -18,7 +18,8 @@ Usage:
       (exit 0), or prints `absent` or `stale: <reason>` (exit 1).
   checks_cache.py save CHECKS_JSON REPO SHA CACHE_JSON
       CHECKS_JSON is {"pathspecs": [...], "checks": [...]}, written by the
-      main session. Records the listing at SHA and writes CACHE_JSON.
+      checks deriver of lookahead.md. Records the listing at SHA and writes
+      CACHE_JSON.
       Prints `saved checks=<n> files=<m>` (exit 0), or `error: <reason>` (exit 2).
 REPO is the repository root; nothing in it is changed.
 """

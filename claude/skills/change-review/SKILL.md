@@ -1,42 +1,26 @@
 ---
 name: change-review
 description: >-
-  Review a change or a body of code along fixed review axes, then execute
-  every surviving finding to see where it leads. Targets: a GitHub PR, a local
-  comparison range (repository, base, compare target) named explicitly, or
-  named paths of code at a revision with no PR or diff (code mode). Default
-  axes: security / technical inconsistency and docs alignment / robustness /
-  operational cost; a prompt may supply its own. PR mode keeps a per-PR cache
-  under ~/.claude/pr-context, so a re-review fetches only the incremental diff
-  and new comments and never repeats a settled finding. Axis workers run in
-  parallel, and every candidate, including one a worker already labelled a
-  nit, is verified by a command or a staged refutation, then rated by its
-  present harm: one whose facts hold but that does no harm now, or negligible
-  harm, is a nit, not a finding: never fixed, posted only on request, listed
-  with the evidence that its facts hold and the evidence that its harm is
-  absent.
-  Then the lookahead runs on every review unless `--fast` is given: every surviving finding
-  is fixed once by its own fixer, all in parallel, the fixes are merged
-  three-way into one worktree, and reviewers who did not write the fixes
-  review the fixed state once along the same axes; the final report merges
-  both reviews, so findings come with a tested fix, its side effects, and a
-  forecast of the next round. No stage waits longer than it must: candidates
-  are verified and fixed as each axis reports. A re-review of a PR fixes only
-  high and medium findings, and runs light — one worker for all axes and
-  batched refuters — when the cache passes its freshness checks and the PR's
-  own change since the last full review is within a threshold computed from
-  past runs; a light run turns full as soon as it raises a high finding or a
-  second finding. A light re-review defers the lookahead until a high or
-  medium finding is confirmed, and skips it when none is.
-  `trial:` runs only the lookahead, on findings from elsewhere such as
-  another reviewer's comments. Never posts to GitHub unless told; never
-  commits, pushes, installs, or deletes. Triggers: "PRをレビューして",
+  Review a GitHub PR, a local comparison range (repository, base, compare
+  target) named explicitly, or named paths of code at a revision (code mode),
+  along fixed axes: security / inconsistency and docs alignment / robustness /
+  operational cost, or axes the prompt supplies. Triggers: "PRをレビューして",
   "これを以下の要領でレビューせよ", "/change-review", "前回の続きからレビューして",
   "この差分をレビューして", "ローカルの変更をレビューして",
   "このコードの問題点を洗い出して", "PRなしでこのコードをレビューして",
   "指摘を実際に直して確かめて", "次のレビューを先読みして",
   "このレビューコメントは直す価値があるか試して", "review this PR",
-  "review this diff", "review this code".
+  "review this diff", "review this code". PR mode keeps a per-PR cache under
+  ~/.claude/pr-context, so a re-review reads only the incremental diff and new
+  comments and never repeats a settled finding. Every candidate is verified by
+  a command or a staged refutation and rated by its present harm; one whose
+  facts hold but that does no harm now is a nit, never fixed and posted only
+  on request. Unless `--fast` is given, the lookahead fixes every surviving
+  finding once, merges the fixes into one worktree, and has fresh reviewers
+  review the fixed state, so findings come with a tested fix and a forecast of
+  the next round. A small re-review runs light and defers the lookahead.
+  `trial:` runs only the lookahead, on findings from elsewhere. Never posts to
+  GitHub unless told; never commits, pushes, installs, or deletes.
 argument-hint: "<PR URL|番号> [設計書URL...] [--fresh] [--no-cache] [--full] [--allow-setup] [--fast]"
 ---
 
@@ -62,10 +46,12 @@ and are read only by whoever needs them, when they apply:
 | File | Read by, when | Holds |
 |---|---|---|
 | `~/.claude/skills/change-review/pr-mode.md` | The main session, when Step 0 resolves PR mode | The GitHub rules, the cache (Step 1 and its schema), the PR fetch (Step 2), the review depth (Step 2b), posting (Step 8), the cache write-back (Step 9) |
-| `~/.claude/skills/change-review/lookahead.md` | The main session, right after Step 4 launches the axis workers, on every run except a nested review or a `--fast` run; on a deferred run (Step 4), only when its lookahead starts; each fixer it starts reads its Rules and Fixer section | The lookahead: per-finding fixers, the three-way merge, the review of the fixes, the integration |
+| `~/.claude/skills/change-review/lookahead.md` | The main session, right after Step 4 launches the axis workers, on every run except a nested review or a `--fast` run; on a deferred run (Step 4), only when its lookahead starts | The lookahead: per-finding fixers, the three-way merge, the review of the fixes, the integration |
+| `~/.claude/skills/change-review/fixer.md` | Each fixer of the lookahead, in full; the main session reads only its Rules section, as lookahead.md directs | The Rules that bind the main session and every fixer, and the fixer's steps |
 | `~/.claude/skills/change-review/worker.md` | Each axis worker, never the main session | The worker's rules, its rating, its output shape |
 | `~/.claude/skills/change-review/refuter.md` | Each refuter, never the main session | The three stages, the refuter's output shape |
-| `~/.claude/skills/change-review/scripts/` | Run by the main session, except `migrate_v1.py` | `cache_rows.py` (cache rows as JSON), `pr_interdiff.sh` (the PR's own change between two reviewed states), `threshold.py` (the light-depth threshold), `checks_cache.py` (the lookahead's check list, saved per PR), `migrate_v1.py` (migrates v1 caches outside any review, pr-mode.md Cache layout) |
+| `~/.claude/skills/change-review/DESIGN.md` | Nobody at run time; a person revisiting the design | Why the steps are built this way, with the statistics behind each choice |
+| `~/.claude/skills/change-review/scripts/` | Run by the main session, except `migrate_v1.py` | `cache_rows.py` (cache rows as JSON, or as the dedup digest), `pr_interdiff.sh` (the PR's own change between two reviewed states), `threshold.py` (the light-depth threshold), `checks_cache.py` (the lookahead's check list, saved per PR), `migrate_v1.py` (migrates v1 caches outside any review, pr-mode.md Cache layout) |
 
 A nested review is a run marked `invoked-by: lookahead`: the lookahead runs it
 to review its own fixes. It is local mode, skips Step 6b, and reads neither
@@ -73,19 +59,12 @@ file. A run with `--fast` also skips Step 6b and never reads lookahead.md. A
 deferred run (Step 4) reads lookahead.md only when its lookahead starts.
 
 Follow the steps below literally and in order. Do not improvise a shorter path.
-This skill exists to prevent three expensive failures: re-fetching a PR's
-entire state from zero on every session, re-raising findings the author already
-answered, and reporting a first observation as if its consequences had been
-followed. The third one is not solved by asking reviewers to think harder; a
-reviewer that only reads code stops at the first link of the causal chain, the
-author fixes what it saw, and the next round finds what the fixes broke. Step 6b
-follows the chain one link further on every run without `--fast`: it applies
-every fix in one worktree and has reviewers who did not write the fixes review
-what they actually changed. It costs one fixer per finding plus one review of
-the fixes, in a single pass, overlapped with the review itself (Step 4b).
-`--fast` gives this up for time: every finding is still verified and rated,
-but its 修正案 stays untested and the report carries no forecast of the next
-round.
+`DESIGN.md` records why the steps are built this way; no run reads it. Step 6b,
+the lookahead, applies every fix in one worktree and has reviewers who did not
+write the fixes review the fixed state, in a single pass overlapped with the
+review itself (Step 4b). `--fast` gives this up for time: every finding is
+still verified and rated, but its 修正案 stays untested and the report carries
+no forecast of the next round.
 
 ## Hard rules
 
@@ -142,7 +121,7 @@ round.
   full text only of the findings and nits that the report carries.
 - Agent prompts carry only what differs per agent: names, paths, ids, the axis
   text and the `questions:`. The rules, the rating and the output shape live in
-  worker.md, refuter.md and lookahead.md's Fixer section, which each agent
+  worker.md, refuter.md and fixer.md, which each agent
   reads itself; never paste their text, or the Severity section, into a
   prompt. Every agent ends with the one-line message `done <output path>`.
 - Model: every agent this skill launches — axis workers, refuters, fixers, and
@@ -347,8 +326,13 @@ hand-off drops it. With `context:`, use that file as is. Otherwise write
   the user suspects is wrong with it, verbatim.
 - `design_docs`: every design-document URL in the arguments or the prompt.
 - `settled`: the path of the decisions already agreed with the author. PR mode:
-  the cache file, or `<work dir>/comments.json` on a first review. Local mode
-  and code mode: null.
+  `<work dir>/settled.txt`, the 確定した設計判断 section of the cache file,
+  cut out with
+  `awk '/^## /{p = ($0 ~ /^## 確定した設計判断/)} p' <cache file> > <work dir>/settled.txt`
+  (the cache file's other sections reach the agents through the digest below,
+  not through `settled`); the cache file itself for a v1 cache (pr-mode.md
+  Step 1 item 5), whose sections outside the schema may hold decisions; or
+  `<work dir>/comments.json` on a first review. Local mode and code mode: null.
 - `user_constraints`: every constraint the user stated in this session,
   verbatim.
 
@@ -356,15 +340,34 @@ Write an empty value as null or `[]` rather than leaving a key out, so a reader
 can tell "none" from "not passed". Every worker, every refuter, every fixer
 and every nested review receives the path.
 
-The deduplication context:
-- PR mode, re-review: the cache file
+The deduplication context. No worker and no refuter reads it whole: it grows
+with every round, and each agent would read it again. Build a digest of it once
+here, and pass the digest together with the paths a lookup reads. The digest
+`<work dir>/dedup.tsv` has one tab-separated row per earlier finding of any
+status, history included, whose file the change touches: id, file:line, status,
+and the first 80 characters of the 要旨. First write the paths file
+`<work dir>/touched.txt`, the files the change touches, one per line (renamed
+files appear under both names):
+`sed -n -E 's#^(---|\+\+\+) [ab]/##p' <work dir>/diff.patch | sort -u > <work dir>/touched.txt`.
+In code mode the paths file is `<work dir>/files.txt`.
+- PR mode, re-review:
+  `python3 -I ~/.claude/skills/change-review/scripts/cache_rows.py <cache file> --digest --paths-file <work dir>/touched.txt > <work dir>/dedup.tsv`.
+  Pass the digest, and for lookups only the cache file
   (`~/.claude/pr-context/<owner>__<repo>__<number>.md`) and its history
-  directory (`<owner>__<repo>__<number>.history/`, pr-mode.md Cache layout) —
-  pass both paths. Do not copy their rows into a scratchpad file. On a first
-  review, pass `<work dir>/comments.json` instead. With `--no-cache` and no
-  comments, there is no dedup context, and the agents are told so explicitly.
+  directory (`<owner>__<repo>__<number>.history/`, pr-mode.md Cache layout).
+  Apart from the digest, do not copy their rows into a scratchpad file. On a
+  first review, pass `<work dir>/comments.json` instead, with no digest. With
+  `--no-cache` and no comments, there is no dedup context, and the agents are
+  told so explicitly.
 - Local mode and code mode: the `findings:` file if given; otherwise there is
-  none, and the agents are told so explicitly.
+  none, and the agents are told so explicitly. With the file, build the digest
+  with
+  `jq -r --rawfile ps <paths file> '($ps | split("\n") | map(select(. != ""))) as $p | .[] | select((.location // "") as $l | any($p[]; . as $x | $l | contains($x))) | [.id, .location, (.status // .severity // ""), ((.claim // "")[:80])] | @tsv' <findings file> > <work dir>/dedup.tsv`,
+  and pass the digest and the `findings:` file, the latter for lookups only.
+
+The digest is a prefetch, not the whole context: every worker and refuter
+looks a candidate's file up in the full rows before it relies on the digest
+(worker.md item 4, refuter.md item 4).
 
 Fan the axes out to parallel workers, one per axis. At light depth (pr-mode.md
 Step 2b, or `light: true`) there is one worker instead, `axis-all`, which owns
@@ -399,12 +402,13 @@ never by a reply or a notification.
 
 On a run that reaches Step 6b (every run except a nested review or a `--fast`
 run), Read `~/.claude/skills/change-review/lookahead.md` in full as soon as
-the workers are launched, and start its Step L0. Then go to Step 4b. Do not
-wait for the workers. A deferred run is the exception.
+the workers are launched, and start its Step L0 (items 1 to 3; items 4 to 6
+wait for the trigger, below). Then go to Step 4b. Do not wait for the workers.
+A deferred run is the exception.
 
 Deferred run: a PR-mode re-review that pr-mode.md Step 2b starts at light
 depth. It stays deferred when it escalates (Step 4b). Light depth rests on the
-statistic that such a run raises at most one finding, and many raise none: of
+statistic that such a run seldom raises two or more findings, and many raise none: of
 the 6 re-reviews in `~/.claude/pr-context/_stats` up to 2026-11-27 that changed
 at most 71 lines, 4 raised none. Reading lookahead.md, building its baseline
 and starting fixers before a finding is confirmed is then wasted. On a
@@ -415,10 +419,16 @@ deferred run:
   rates it fixable (Step 5c).
 - The trigger is the first such rating. At the trigger, Read lookahead.md in
   full, run its Step L0 items 1 to 3, start that candidate's fixer (its
-  Step L1) and its Step L1b, and finish Step L0 while they work.
+  Step L1), and finish Step L0 while it works.
 - With no trigger, the lookahead does not run at all: lookahead.md is never
   read, no worktree is created besides `<work dir>/tree`, and Step 7 reports
   the run as `先読み: 対象なし`.
+
+Every other run that reaches Step 6b starts its fixers at dispatch, but Step L0
+items 4 to 6 (the checks, their baseline run, the combined worktree) wait for
+the same trigger, the first fixable rating (Step 5c), because they serve only a
+fix that exists. With no trigger, none of them is built, and Step 7 reports the
+run as `先読み: 対象なし`.
 
 Each worker's prompt is short, and carries only:
 
@@ -489,15 +499,16 @@ For each new axis file:
 4. Dispatch every candidate that passed, all in one message where agents are
    launched: its verification (Step 5a by you, or Step 5b), and, on a run that
    reaches Step 6b, its fixer (lookahead.md Step L1) when its worker's severity
-   is fixable. On such a run, the first fixer started also starts lookahead.md
-   Step L1b. On a deferred run (Step 4), dispatch starts only the
-   verification.
-5. A candidate whose worker's severity is not fixable (nits always; low on a
-   re-review) is dispatched like any other: it is verified (Severity), but gets
-   no fixer at dispatch. When its verification rates it fixable, start its
-   fixer then, on a run that reaches Step 6b. When it ends NITS, list it under
-   nits. When it ends REFUTED or OUT-OF-SCOPE, handle it as Step 5b's verdict
-   table says.
+   is high or medium. On such a run, lookahead.md Step L1b starts later, when
+   the first fix is ready to merge, not at dispatch. On a deferred run
+   (Step 4), dispatch starts only the verification.
+5. A candidate whose worker's severity is low or nits is dispatched like any
+   other: it is verified (Severity), but gets no fixer at dispatch, because a
+   fixer started before the verification is discarded whenever the candidate
+   ends NITS, REFUTED or OUT-OF-SCOPE. When its verification rates it fixable
+   (low is not fixable on a re-review), start its fixer then, on a run that
+   reaches Step 6b. When it ends NITS, list it under nits. When it ends
+   REFUTED or OUT-OF-SCOPE, handle it as Step 5b's verdict table says.
 
 When a verification ends, record its verdict. On a run that reaches Step 6b,
 the fixer of a candidate that ends REFUTED, OUT-OF-SCOPE or NITS, or whose
@@ -506,8 +517,8 @@ Step 6b's merge (lookahead.md Step L2) takes each candidate as soon as it is
 verified and its fixer is done.
 
 Escalation, at light depth only. Light depth rests on the statistic that a
-small re-review raises at most one finding (pr-mode.md Step 2b); a run that
-breaks it turns full at once. Whenever a verification ends, count this run's
+small re-review seldom raises two or more findings (pr-mode.md Step 2b); a run
+that breaks it turns full at once. Whenever a verification ends, count this run's
 findings so far: candidates of this review's axis workers that ended CONFIRMED
 or SURVIVES and that Step 5c rated high, medium or low. As soon as one of them
 is high, or there are two or more, escalate, once:
@@ -518,8 +529,9 @@ is high, or there are two or more, escalate, once:
    `<work dir>/candidates.json` to their dedup context as "the candidates this
    run already raised". Step 4b handles their axis files like any other, and
    Step 7 waits for them like any other.
-3. Every candidate dispatched from now on gets its own refuter (Step 5b at full
-   depth). Batch refuters already running finish their batches.
+3. Every candidate dispatched from now on is assigned as at full depth
+   (Step 5b): its own refuter, except a worker-nits candidate, which is
+   batched. Batch refuters already running finish their batches.
 4. On a run that reaches Step 6b, the lookahead's review of the fixes turns full
    too (lookahead.md Step L1b). A deferred run stays deferred: escalating
    starts no lookahead, which still waits for its trigger (Step 4). Two low
@@ -598,7 +610,11 @@ belongs to this change, and whether it hurts anyone now are three questions.
 
 Assigning candidates:
 
-- Full depth: one refuter per candidate, named `refute-<finding id>`.
+- Full depth: one refuter per candidate, named `refute-<finding id>`, except
+  a candidate whose worker's severity is nits: those of one axis file are
+  batched like the light-depth ones below, and a batch holds no other
+  candidate. Batching skips no stage: refuter.md has the refuter judge each
+  nit through all three stages on its own evidence, as it does at light depth.
 - Light depth (pr-mode.md Step 2b, or `light: true`): the 解釈依存 candidates
   of one axis file go out in batches of at most 8, one refuter per batch, named
   `refute-b<n>`, n counting the batches of this run. refuter.md has a refuter
@@ -652,11 +668,10 @@ is not enough: a true fact that hurts no one now is a nit (Severity).
   or negligible; a rating you cannot back with such evidence is not nits.
 - A rating of high, medium or low replaces the worker's provisional severity.
   When the rating is fixable (Step 4b) and the candidate has no fixer yet (its
-  worker's severity was not fixable, or the run is deferred), start its fixer
-  now, on a run that reaches Step 6b; on a deferred run whose lookahead has
-  not started, this rating is the trigger (Step 4). When the rating is not fixable
-  (low on a re-review), stop its fixer if it has one; the report lists it under
-  未深掘り with that reason.
+  worker's severity was low or nits, or the run is deferred), start its fixer
+  now, on a run that reaches Step 6b. The first fixable rating of a run is its
+  trigger (Step 4). When the rating is not fixable (low on a re-review), stop
+  its fixer if it has one; the report lists it under 未深掘り with that reason.
 
 ## Step 6: Deduplication
 
@@ -666,13 +681,20 @@ against the dedup context. In PR mode on a re-review that is the cache: the
 sections of the cache file that pr-mode.md Step 1 read (the open rows of
 既出の指摘, 確定した設計判断, 他レビュアの指摘), and the rows of the history
 directory that concern the candidate's file. Look those up per candidate,
-without reading the history whole:
-`grep -nF '<path of the candidate>' <cache file> <history dir>/*.md`. On a first
-review it is `<work dir>/comments.json`. In local mode and code mode it is the
-`findings:` file. When the context file's `settled` is not null, also match
-against the decisions it holds. Match on `file:line` plus semantic equivalence
-of the 要旨, not string equality — the same defect moves lines between pushes;
-when a candidate's file was renamed by this change, grep the old path too.
+without reading the history whole. Never put a path taken from the change into
+a command line, quoted or not: a file name can carry shell syntax. Write the
+candidate's path, and its old path when this change renamed the file, one per
+line, to `<work dir>/lookup.txt` with the `Write` tool, then run
+`grep -nF -f <work dir>/lookup.txt <cache file> <history dir>/*.md` for every
+row that names the path, and
+`python3 -I ~/.claude/skills/change-review/scripts/cache_rows.py <cache file> --paths-file <work dir>/lookup.txt`
+for each finding id's latest row; the latter also finds a row whose
+`file:line` names the file by an abbreviation of its path. On a first review
+the dedup context is `<work dir>/comments.json`. In local mode and code mode it
+is the `findings:` file. When the context file's `settled` is not null, also
+match against the decisions it holds. Match on `file:line` plus semantic
+equivalence of the 要旨, not string equality — the same defect moves lines
+between pushes.
 
 A PR-cache `nits` row whose 根拠URL cell lacks `否定の根拠:` was cached by an
 earlier version of this skill on a worker's word, unverified. It suppresses
@@ -709,7 +731,9 @@ It is not a separate phase: Step 4 already read
 Step 4b started its fixers. Follow lookahead.md to its end. With `trial:`, or
 after an unchanged PR (pr-mode.md Step 2), Steps 4 to 6 did not run: Read
 lookahead.md in full here and start at its Step L0. A deferred run (Step 4)
-read it at its trigger; a deferred run without a trigger skips this step.
+read it at its trigger; a deferred run without a trigger skips this step. A
+run that is not deferred and has no trigger does only what lookahead.md
+Step L0 says for it, and Step L5.
 On a PR-mode re-review the lookahead fixes only fixable findings (Step 4b):
 high and medium, whether newly raised in this run or still open from an
 earlier one. A low finding is reported with its 修正案 untested.
@@ -764,9 +788,10 @@ mode only; its reason is the one `<work dir>/depth.json` records, for example
 `フル (base を取り込み、差分の差を計算できない)` or
 `フル (軽量で開始し、high の指摘が出たためフルに昇格)`. With `trial:`, the first line
 is omitted and the findings are grouped by source instead of by axis. With
-`--fast`, the second line is `先読み: 省略 (--fast)`. On a deferred run without
-a trigger (Step 4), it is
-`先読み: 対象なし (軽量の再レビューで、修正を試す high・medium の指摘なし)`.
+`--fast`, the second line is `先読み: 省略 (--fast)`. On a run without a
+trigger (Step 4), it is
+`先読み: 対象なし (軽量の再レビューで、修正を試す high・medium の指摘なし)` on a
+deferred run, and `先読み: 対象なし (修正を試す指摘なし)` otherwise.
 
 Then, per axis: each finding as `path:line`, severity, the point, the evidence
 URL in `<...>`, the concrete impact scenario, and its 実害. State how each was verified —
@@ -787,9 +812,8 @@ A finding that the lookahead fixed is reported with what its fix showed:
 The misses of the original review that the review of the fixes found are
 reported as new findings, with the source 修正のレビュー.
 
-On a `--fast` run, and on a deferred run without a trigger, no finding was
-fixed: report each finding's 修正案 as its worker wrote it, labelled 未試行, or
-無し.
+On a `--fast` run, and on a run without a trigger, no finding was fixed:
+report each finding's 修正案 as its worker wrote it, labelled 未試行, or 無し.
 
 After the axes, the closing sections:
 
@@ -833,10 +857,16 @@ After the axes, the closing sections:
 On a `--fast` run, 全修正後の見通し, 未深掘り and 実行できなかった確認 are
 replaced by the one line `先読みは --fast により省略しました。修正案は試していません。`,
 and 後片付け lists only `<work dir>/tree` in PR mode and code mode; local mode
-has nothing to list there. On a deferred run without a trigger, 全修正後の見通し
-and 実行できなかった確認 are replaced by the one line
-`修正を試す high・medium の指摘がなかったため、先読みは行っていません。`; 未深掘り
-lists the low findings as usual, and 後片付け lists only `<work dir>/tree`.
+has nothing to list there. On a run without a trigger, 全修正後の見通し and
+実行できなかった確認 are replaced by the one line
+`修正を試す指摘がなかったため、先読みは行っていません。` (`修正を試す high・medium の指摘がなかったため、…`
+on a deferred run); 未深掘り lists the low findings as usual, and 後片付け
+lists `<work dir>/tree` and any `wt-<id>` that Step L1 created (lookahead.md
+Step L5).
+On a run whose lookahead ran but merged no fix, so that the review of the fixes
+did not run (lookahead.md Step L3), 全修正後の見通し is replaced by the one line
+`merge できた修正がなかったため、修正のレビューは行っていません。`; the other
+closing sections are written as usual.
 
 Close with the design-document alignment result.
 

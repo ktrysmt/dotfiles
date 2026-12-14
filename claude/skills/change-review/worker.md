@@ -10,17 +10,38 @@ it in full before you start.
 
 1. Read the context file. Its design documents feed axis 2 above all. Its
    intent is what the change or the code is meant to do; judge it against that.
-   Its settled decisions are closed like 確定した設計判断. Its user constraints
-   bind you.
+   Its settled decisions, in the file its `settled` names (null means none),
+   are closed like 確定した設計判断. Its user constraints bind you.
 2. Read the Severity section of SKILL.md:
    `sed -n '/^## Severity$/,/^## Step 4/p' ~/.claude/skills/change-review/SKILL.md`.
 3. Read the 注意事項 of the canonical checklist; they bind you:
    `sed -n '/^注意事項$/,/^```$/p' ~/.claude/skills/change-review/SKILL.md`.
-4. Read the dedup context the prompt names. Nothing listed in it may be raised
-   again: not under 既出の指摘 or 確定した設計判断 of the cache file, not in any
-   file of the cache's history directory, not in the `findings:` file, and not
-   in the file of candidates this run already raised, when the prompt names
-   one.
+4. Read the dedup context the prompt names, but not whole. It is a digest and
+   the full rows behind it. The digest `dedup.tsv` has one tab-separated row
+   (id, file:line, status, the first 80 characters of the 要旨) per earlier
+   finding of any status in a file the change touches: read it. Never read the
+   cache file, its history directory or the `findings:` file whole, and never
+   copy them. The digest omits findings in the files the change does not touch
+   and shortens each 要旨, so before you write a finding, look its file up in
+   the full rows. Never put a path taken from the change into a command line,
+   quoted or not: a file name can carry shell syntax. Write the file's path,
+   one per line, to `lookup.txt` in your scratch directory with the `Write`
+   tool, and pass that file:
+   - cache file and history directory:
+     `grep -nF -f <scratch>/lookup.txt <cache file> <history dir>/*.md` shows
+     every row that names the file, in any section, other reviewers' rows and
+     sections outside the schema included. An id can appear in several
+     history files; the latest row is the one in force, and
+     `python3 -I ~/.claude/skills/change-review/scripts/cache_rows.py <cache file> --paths-file <scratch>/lookup.txt`
+     prints each id's latest row, including a row whose `file:line` names the
+     file by an abbreviation of its path.
+   - `findings:` file:
+     `jq -c --rawfile p <scratch>/lookup.txt '($p | split("\n") | map(select(. != ""))) as $ps | .[] | select((.location // "") as $l | any($ps[]; . as $x | $l | contains($x)))' <findings file>`
+
+   Nothing listed in the digest, in the rows you look up, in the settled file,
+   or in the file of candidates this run already raised (when the prompt names
+   one) may be raised again. A `comments.json` the prompt names, on a first
+   review, is the whole context: read it whole.
    `accepted-tradeoff` entries are closed unless there is a purely technical
    residue worth stating; label such a point as that residue. When the prompt
    says there is no dedup context, there is none.
