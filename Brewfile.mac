@@ -12,6 +12,7 @@ brew "zsh"
 brew "aws-vault"
 brew "daipeihust/tap/im-select"
 brew "terminal-notifier"
+brew "dafny"
 
 # Casks (GUI applications)
 cask_args appdir: "/Applications"

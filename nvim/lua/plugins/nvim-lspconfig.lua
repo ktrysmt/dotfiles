@@ -185,6 +185,12 @@ return {
         })
         vim.lsp.enable('gopls')
 
+        -- dafny: installed by Homebrew (Brewfile.mac), not by mason
+        vim.lsp.config('dafny', {
+          cmd = { 'dafny', 'server', '--notify-line-verification-status' },
+        })
+        vim.lsp.enable('dafny')
+
         -- other lsp
         vim.lsp.enable(all_servers)
       end, 50)      -- すべてのLSP floating windowに一括でborderを適用
