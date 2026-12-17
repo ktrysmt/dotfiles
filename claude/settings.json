@@ -282,6 +282,7 @@
       }
     ]
   },
+  "model": "sonnet",
   "modelSettings": {
     "claude-opus-5-5": {
       "effortLevel": "xhigh"

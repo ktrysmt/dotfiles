@@ -336,8 +336,14 @@ deferred (SKILL.md Step 4).
 Do not post anything unless the user asked in this session. When asked:
 
 - Summary comment: `gh pr comment <number> --repo <owner>/<repo> --body-file <file>`.
-- Inline comments: `gh api` POST to `repos/<owner>/<repo>/pulls/<number>/comments`
-  with path, line, side and the body.
+- Pending inline comments (pendingで, a draft the user submits): invoke the
+  `pending-comment` skill and post nothing here. It runs on Sonnet in a fork
+  that does not see this conversation, and finds this run's findings and report
+  by itself after Step 9. Pass it which findings or nits to post, and every
+  correction the user made after the report. It sets 提出 itself.
+- Inline comments published at once: `gh api` POST to
+  `repos/<owner>/<repo>/pulls/<number>/comments` with path, line, side and the
+  body.
 - A candidate rated nits (status `nits`) is left out when the user asks to
   post the findings or the review. Post a nit only when the user names it or
   asks for the nits. Tell the user how many nits were left out.
