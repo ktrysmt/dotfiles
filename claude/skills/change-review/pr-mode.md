@@ -2,7 +2,8 @@
 
 change-review's Step 0 sends you here when the target is a GitHub pull request.
 Every rule in SKILL.md still applies. Steps 1, 2 and 2b below replace SKILL.md's
-Step 2; Steps 8 and 9 run after SKILL.md's Step 7.
+Step 2; Step 2c runs while the axis workers work; Steps 8 and 9 run after
+SKILL.md's Step 7.
 
 `<skill>` below is `~/.claude/skills/change-review`.
 
@@ -138,7 +139,12 @@ design_docs:
 ## 未解決の疑問
 
 - <question, and who owes the answer>
+- 未検証: path/to/file.tf:42 <要旨> / 足りない事実: <...> / 確かめ方: <...>
 ```
+
+A candidate that ended UNCONFIRMED, or a lead left 未確認, takes the `未検証`
+form (SKILL.md Step 5b). Its path is written as in a `file:line` cell, so that
+SKILL.md Step 6 finds the item by `grep`.
 
 The cache file's 既出の指摘 holds only `open` rows. A history file holds the
 same 既出の指摘 table for the rows its run closed, a 修正の試行 table, and the
@@ -170,9 +176,13 @@ under the heading and table header the cache file uses:
 
 status vocabulary (fixed, do not invent new values):
 - open — raised, not yet addressed. The only status in the cache file.
-- resolved — fixed in a later commit
+- resolved — fixed in a later commit, as Step 2c established. Put what showed
+  the problem before and what shows its absence now in 根拠URL. Nothing else
+  makes a finding `resolved`, since the status suppresses it for good.
 - withdrawn — retracted by us: the facts did not hold (Step 5a did not reproduce
-  it, or Step 5b Stage 1 refuted it). Put the refuting evidence in 要旨.
+  it although its control did, or Step 5b Stage 1 refuted it). Put the refuting
+  evidence in 要旨. A candidate that merely could not be confirmed is never
+  `withdrawn`: it is a `未検証` item of 未解決の疑問.
 - out-of-scope — the facts hold, but it is a repository-wide gap rather than a
   defect of this PR (Step 5b Stage 2). Never raise it on this PR again; it stays
   as a follow-up candidate. Put the repo-wide grep count in 要旨.
@@ -331,6 +341,44 @@ rewritten with `depth` full and `escalated` true. From then on the run is a
 full run in every respect, Step 9 included, except that its lookahead stays
 deferred (SKILL.md Step 4).
 
+## Step 2c: Re-check the open findings
+
+On every re-review whose head moved, whatever the depth. A finding is fixed when
+that has been observed. The author's reply, a commit message, or the cited lines
+having changed is a reason to look, not an observation.
+
+1. Once SKILL.md Step 4 has launched the axis workers, take the `open` rows whose
+   file the change touches
+   (`python3 -I <skill>/scripts/cache_rows.py <cache file> --status open --paths-file <work dir>/touched.txt`),
+   and every other `open` row that a new comment says is fixed. The remaining
+   open rows stay as they are, unchecked.
+2. Re-check each between the old head (`last_reviewed_head_sha`) and the new one:
+   - A row whose 根拠URL holds a command: run it yourself on both, as SKILL.md
+     Step 5a does, in scratch copies.
+   - The others: refuters, in batches of at most 8, named `recheck-b<n>`,
+     launched as SKILL.md Step 5b launches refuters. The prompt carries only:
+     "Read `~/.claude/skills/change-review/refuter.md` in full and follow its
+     section Re-checking open findings. You are <name>."; the cache file and the
+     ids; the repository, both head shas and the tree; the diff path; the three
+     comment files; the context file; and the output file
+     `<work dir>/recheck-b<n>.json`.
+   - The old head no longer resolves (history rewritten): the control of SKILL.md
+     Step 5a takes the place of the observation at the old head.
+3. Apply the result:
+
+| State | Needs | What happens to the row |
+|---|---|---|
+| 修正済み | The consequence shows at the old head, no longer shows at the new one on any path, and the normal case still works or was removed on purpose | `resolved` |
+| 残存 | The consequence still occurs, in whole or in part | Stays `open`; 要旨 is narrowed to what is left |
+| 未確認 | Anything else | Stays `open`; 要旨 starts with `修正は未確認:` and the missing observation |
+
+   A row rated high or medium that stays 残存 is fixable (SKILL.md Step 4b), like
+   any open finding of an earlier run. The report's 既出 section gives the state
+   of every re-checked row with its evidence, and the number of open rows that
+   were not re-checked.
+
+SKILL.md Step 7 also waits for this step.
+
 ## Step 8: Posting (only on explicit instruction)
 
 Do not post anything unless the user asked in this session. When asked:
@@ -380,8 +428,8 @@ destroyed the accumulated 既出の指摘 history.
      run rated the finding), 確定した設計判断, 他レビュアの指摘, 未解決の疑問.
 3. This run's history file, `<history dir>/<run id>.md`, written once with one
    `Write` call, holding:
-   - every row this run closes: an open row that this push fixed (`resolved`),
-     and every new candidate that ended `withdrawn`, `out-of-scope` or `nits`;
+   - every row this run closes: an open row that Step 2c found 修正済み
+     (`resolved`), and every new candidate that ended `withdrawn`, `out-of-scope` or `nits`;
    - every row whose latest version changes without leaving history: an
      unverified `nits` row that a candidate of this run matched (SKILL.md
      Step 6), with that candidate's outcome; a closed row posted in Step 8;
@@ -433,8 +481,18 @@ destroyed the accumulated 既出の指摘 history.
     "candidates": 0, "findings_total": 0,
     "findings": {"high": 0, "medium": 0, "low": 0},
     "nits": 0, "refuted": 0, "out_of_scope": 0, "suppressed": 0,
-    "ungrounded": 0, "lookahead_misses": 0, "source": "run"}
+    "ungrounded": 0, "unconfirmed": 0,
+    "pairs": 0, "pairs_examined": 0, "followup_findings": 0,
+    "combined_raised": 0, "combined_findings": 0,
+    "rechecked": {"resolved": 0, "remaining": 0, "unconfirmed": 0},
+    "lookahead_misses": 0, "source": "run"}
    ```
+
+   `pairs` and `pairs_examined` are the two numbers of the report's 調べた範囲
+   line. `followup_findings` counts the findings that only the follow-up round
+   raised (SKILL.md Step 4b), `combined_raised` and `combined_findings` the
+   candidates of Step 5d and those that ended as findings, and `rechecked` the
+   states of Step 2c. They measure whether each of these steps earns its cost.
 
    `depth`, `escalated` and `deferred` are the final values of `depth.json`;
    `deferred` is false when it has no such key. `lookahead` is `ran` when

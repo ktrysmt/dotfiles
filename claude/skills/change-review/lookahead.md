@@ -85,7 +85,8 @@ work.
   so item 7 is the trigger: start Step L1 as item 7 says, then run items 6, 4
   and 5.
 - No trigger (no candidate ended CONFIRMED or SURVIVES at a fixable rating, or
-  none was raised): there is nothing to combine. Run none of items 4 to 6 and
+  none was raised; known only once the follow-up round of SKILL.md Step 4b and
+  its Step 5d are done): there is nothing to combine. Run none of items 4 to 6 and
   none of Steps L2 to L4, tell every reviewer Step L1b started, if any, to
   stop with `SendMessage`, and go to Step L5. SKILL.md Step 7 reports the run
   as `先読み: 対象なし`.
@@ -198,8 +199,8 @@ starts only when its verification rates it fixable (SKILL.md Step 4b).
      instruction to read it first, and whether `--allow-setup` was given.
    - The output file `<run dir>/<id>.fix.json`, written with one `Write` call
      as the final action.
-4. When Step 5 ends the candidate as REFUTED, OUT-OF-SCOPE or NITS, or rates
-   it at a severity that is not fixable, tell its fixer to stop with
+4. When Step 5 ends the candidate as REFUTED, UNCONFIRMED, OUT-OF-SCOPE or NITS,
+   or rates it at a severity that is not fixable, tell its fixer to stop with
    `SendMessage`, record the candidate in `<run dir>/discarded.json` with the
    verdict or the rating, and ignore whatever its fixer writes.
 
@@ -293,7 +294,8 @@ never has such a candidate starts no reviewer of the fixes.
 
 ## Step L2b: Run the checks once (main session)
 
-Starts when every axis output is processed, every candidate is verified, every
+Starts when every axis output is processed, those of the follow-up round (SKILL.md
+Step 4b) and of SKILL.md Step 5d included, every candidate is verified, every
 surviving candidate is merged, redone, or `not-fixed`, and the baseline of
 Step L0 item 5 is complete.
 
@@ -318,7 +320,8 @@ Step L0 item 5 is complete.
    with their candidates, the weakening, and the byproducts path.
 6. Write `<run dir>/known.json`, the nested review's `findings:` file: every
    surviving finding of this review, merged or not, and every candidate whose
-   verification ended NITS, with its rating, in the candidate shape. In PR
+   verification ended NITS or UNCONFIRMED, with its rating if it has one, in the
+   candidate shape. In PR
    mode, add every row of the cache, whatever its status:
    `python3 -I <skill>/scripts/cache_rows.py <cache file> > <run dir>/cache-rows.jsonl`
    (`<skill>` is `~/.claude/skills/change-review`). Build the file with `jq`,
@@ -397,7 +400,10 @@ existing and being non-empty.
    review issue "names" a candidate when its `fix_ids` holds the candidate's
    id. A review issue whose verdict is NITS names nothing: it drives no
    verdict, is no 修正するときの注意, and goes to the report's nits section with
-   the source 修正のレビュー.
+   the source 修正のレビュー. One whose verdict is UNCONFIRMED drives no verdict
+   either: it goes to 未解決の疑問 with the same source, and, when its `fix_ids`
+   or `original_consequence` holds a candidate, also to that candidate's
+   修正するときの注意, labelled 未確認.
 
 | State | Verdict | What the report carries |
 |---|---|---|
@@ -410,8 +416,8 @@ existing and being non-empty.
    不明. With Step L3 skipped there is no `review.json`: read it as an empty
    array. Every candidate is then `not-fixed` or has a conflict left open, so
    each is 人に返す by the first row, and item 2 has nothing to examine.
-2. Misses of the original review: every review issue that is not NITS and
-   whose `fix_ids` is empty, or whose `base_holds` is はい and whose
+2. Misses of the original review: every review issue that is neither NITS nor
+   UNCONFIRMED and whose `fix_ids` is empty, or whose `base_holds` is はい and whose
    `still_present` is null. The nested
    review judged their scope against the fixes, not against this review's
    target, so judge it again yourself against the outer change, ignoring the

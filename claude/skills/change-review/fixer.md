@@ -82,7 +82,8 @@ state.
 
 The main session may message you afterwards:
 
-- Stop: your finding was refuted, judged out of scope, or rated nits. Stop at
+- Stop: your finding was refuted, left unconfirmed, judged out of scope, or rated
+  nits. Stop at
   once and write nothing more.
 - Redo: your fix conflicted with the fixes already combined. Re-apply the same
   fix, keeping its intent, in the combined worktree the message names, on top

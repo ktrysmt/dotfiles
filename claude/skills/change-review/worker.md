@@ -3,7 +3,7 @@
 You are an axis worker of change-review. Your launch prompt is short on
 purpose: it names you, the target, what to read, the dedup context, the axis or
 axes you own, the context file, any `questions:`, whether this is a nested
-review, and your output file. Everything else you need is in this file. Read
+review, the paths file and your record file, and your output file. Everything else you need is in this file. Read
 it in full before you start.
 
 ## Before you review
@@ -62,6 +62,58 @@ it in full before you start.
   under review, as it stands at this revision. Read every listed file, what it
   calls, and what calls it.
 
+## The record
+
+Not in a nested review. Your findings say what is wrong; your record says what
+you looked at, so that an empty finding list can be told from work not done.
+Write it to the record file your prompt names, with one `Write` call, just
+before the output file. Prose values are in Japanese.
+
+```json
+{
+  "examined": [
+    {"paths": ["path/to/file"], "axis": 1,
+     "checked": "the property you checked, as one concrete question",
+     "result": "問題なし | 候補 | 未確認",
+     "basis": "observed | inferred",
+     "evidence": "path:line with the text, or a command with its output line"}
+  ],
+  "not_examined": [{"paths": ["path/to/file"], "axis": 1, "reason": "..."}],
+  "leads": [
+    {"location": "path/to/file:42", "axis": 3,
+     "suspicion": "what may go wrong", "missing": "what you would need to know"}
+  ]
+}
+```
+
+- Every file of the paths file appears, for each axis you own, in `examined` or
+  `not_examined`, spelled as the paths file spells it. Files share an entry only
+  when the same check covered each of them. A script compares the record with
+  the paths file.
+- `basis` is `observed` only when you read the lines or ran the command that
+  settles the question, and `evidence` shows them. Anything you concluded from a
+  name, a convention or a neighbouring file is `inferred`. An `inferred` 問題なし
+  settles nothing, and comes back to you once.
+- Say in `not_examined` what you did not look at. An honest gap costs one more
+  look; a false `examined` hides a defect from everyone.
+- `leads` holds what you noticed but cannot ground, and what lies outside your
+  axis. Name the axis it belongs to. Do not chase a lead of another axis.
+
+## Follow-up
+
+The main session may message you once after your output file is done, naming a
+follow-up file with `missing` (files you recorded nowhere), `unsettled` (your
+問題なし entries without an observation) and `leads` (raised by any worker, on
+your axis).
+
+1. Examine each `missing` file and settle each `unsettled` entry by observation.
+2. For each lead, establish what it is missing. It becomes a finding, or an
+   `examined` entry with 問題なし and its evidence, or one with 未確認 that names
+   what is still missing.
+3. Rewrite the record file whole, with these results in it.
+4. As the final action, write the new findings only, in the output shape below,
+   to the output file the message names; `[]` when there are none.
+
 ## Rules
 
 - Ground every finding in a primary source: the aws-docs MCP for AWS
@@ -70,7 +122,7 @@ it in full before you start.
 - Read-only: never post to GitHub, never modify files under review. If you need
   to run something, copy what you need into your scratch directory
   `<work dir>/<your name>-scratch/` and work there. Write nothing outside it
-  except your output file. Never run `rm`, `rmdir`, `unlink`, `git clean` or
+  except your output file and your record. Never run `rm`, `rmdir`, `unlink`, `git clean` or
   any other deleting command, not even in your scratch directory.
 - Redirect the output of every command that can run long — test, lint and build
   runs, repository-wide greps, `git log -L`, `git blame` — to a file in your
@@ -112,7 +164,8 @@ it in full before you start.
   Do not inflate a nit to low. A nits rating exempts nothing from verification:
   ground a nit like any finding, the facts in `evidence` and the absence of harm
   in `harm`, each with a command, `path:line` or URL. An observation you cannot
-  ground is neither a finding nor a nit; do not report it.
+  ground is neither a finding nor a nit: put it in the record's `leads`, or, in a
+  nested review, leave it out.
 - In a nested review only: `base_holds` says whether the same issue already
   holds at the base revision — `はい`, `いいえ` or `不明`, followed by the
   command or `path:line` that shows it. `original_consequence` is the id of a

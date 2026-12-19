@@ -50,8 +50,9 @@ and are read only by whoever needs them, when they apply:
 | `~/.claude/skills/change-review/fixer.md` | Each fixer of the lookahead, in full; the main session reads only its Rules section, as lookahead.md directs | The Rules that bind the main session and every fixer, and the fixer's steps |
 | `~/.claude/skills/change-review/worker.md` | Each axis worker, never the main session | The worker's rules, its rating, its output shape |
 | `~/.claude/skills/change-review/refuter.md` | Each refuter, never the main session | The three stages, the refuter's output shape |
+| `~/.claude/skills/change-review/combiner.md` | The combiner of Step 5d, never the main session | How verified facts are checked for harm they only do together |
 | `~/.claude/skills/change-review/DESIGN.md` | Nobody at run time; a person revisiting the design | Why the steps are built this way, with the statistics behind each choice |
-| `~/.claude/skills/change-review/scripts/` | Run by the main session, except `migrate_v1.py` | `cache_rows.py` (cache rows as JSON, or as the dedup digest), `pr_interdiff.sh` (the PR's own change between two reviewed states), `threshold.py` (the light-depth threshold), `checks_cache.py` (the lookahead's check list, saved per PR), `migrate_v1.py` (migrates v1 caches outside any review, pr-mode.md Cache layout) |
+| `~/.claude/skills/change-review/scripts/` | Run by the main session, except `migrate_v1.py` | `cache_rows.py` (cache rows as JSON, or as the dedup digest), `pr_interdiff.sh` (the PR's own change between two reviewed states), `threshold.py` (the light-depth threshold), `check_record.py` (what a worker's record leaves unexamined, Step 4b), `checks_cache.py` (the lookahead's check list, saved per PR), `migrate_v1.py` (migrates v1 caches outside any review, pr-mode.md Cache layout) |
 
 A nested review is a run marked `invoked-by: lookahead`: the lookahead runs it
 to review its own fixes. It is local mode, skips Step 6b, and reads neither
@@ -121,11 +122,11 @@ no forecast of the next round.
   full text only of the findings and nits that the report carries.
 - Agent prompts carry only what differs per agent: names, paths, ids, the axis
   text and the `questions:`. The rules, the rating and the output shape live in
-  worker.md, refuter.md and fixer.md, which each agent
+  worker.md, refuter.md, combiner.md and fixer.md, which each agent
   reads itself; never paste their text, or the Severity section, into a
   prompt. Every agent ends with the one-line message `done <output path>`.
-- Model: every agent this skill launches — axis workers, refuters, fixers, and
-  the reviewers of the fixes, in every run including a nested review — is
+- Model: every agent this skill launches — axis workers, refuters, the
+  combiner, fixers, and the reviewers of the fixes, in every run including a nested review — is
   launched with `model: "sonnet"`, and so is every relaunch of one. The main
   session runs on the session's own model.
 - The final report to the user is written in Japanese. No emojis anywhere, in
@@ -348,8 +349,11 @@ status, history included, whose file the change touches: id, file:line, status,
 and the first 80 characters of the 要旨. First write the paths file
 `<work dir>/touched.txt`, the files the change touches, one per line (renamed
 files appear under both names):
-`sed -n -E 's#^(---|\+\+\+) [ab]/##p' <work dir>/diff.patch | sort -u > <work dir>/touched.txt`.
-In code mode the paths file is `<work dir>/files.txt`.
+`cd <work dir> && { git apply --numstat -z diff.patch | tr '\0' '\n' | cut -f3-; sed -n 's/^rename from //p' diff.patch; } | sort -u > touched.txt`.
+Never take the paths from the `---` and `+++` lines: a binary file, a mode
+change and a pure rename have none. The work directory lies in no repository;
+in a subdirectory of one, `git apply` ignores the paths outside it. In code
+mode the paths file is `<work dir>/files.txt`.
 - PR mode, re-review:
   `python3 -I ~/.claude/skills/change-review/scripts/cache_rows.py <cache file> --digest --paths-file <work dir>/touched.txt > <work dir>/dedup.tsv`.
   Pass the digest, and for lookups only the cache file
@@ -398,7 +402,10 @@ worker that cannot be reached, gets a newly launched worker as above.
 Each worker's deliverable is a file: `<work dir>/axis<N>.json`, or
 `<work dir>/axis-all.json` at light depth, written with one `Write` call as its
 final action. Detect completion only by that file existing and being non-empty,
-never by a reply or a notification.
+never by a reply or a notification. Except in a nested review, the worker
+writes its record just before it: `<work dir>/record-axis<N>.json`, or
+`<work dir>/record-axis-all.json` at light depth (worker.md, The record; Step
+4b, The follow-up round).
 
 On a run that reaches Step 6b (every run except a nested review or a `--fast`
 run), Read `~/.claude/skills/change-review/lookahead.md` in full as soon as
@@ -448,6 +455,8 @@ Each worker's prompt is short, and carries only:
 - The axis or axes it owns, quoted from Step 3 or from `axes:`.
 - The `questions:` text, if given.
 - The context file path.
+- Except in a nested review: the paths file, `<work dir>/touched.txt` or
+  `<work dir>/files.txt`, and the record file path.
 - In a nested review: "This is a nested review: fill `base_holds` and
   `original_consequence`."
 - The output file path.
@@ -505,14 +514,15 @@ For each new axis file:
 5. A candidate whose worker's severity is low or nits is dispatched like any
    other: it is verified (Severity), but gets no fixer at dispatch, because a
    fixer started before the verification is discarded whenever the candidate
-   ends NITS, REFUTED or OUT-OF-SCOPE. When its verification rates it fixable
-   (low is not fixable on a re-review), start its fixer then, on a run that
-   reaches Step 6b. When it ends NITS, list it under nits. When it ends
-   REFUTED or OUT-OF-SCOPE, handle it as Step 5b's verdict table says.
+   ends NITS, REFUTED, UNCONFIRMED or OUT-OF-SCOPE. When its verification rates
+   it fixable (low is not fixable on a re-review), start its fixer then, on a
+   run that reaches Step 6b. When it ends NITS, list it under nits. When it ends
+   REFUTED, UNCONFIRMED or OUT-OF-SCOPE, handle it as Step 5b's verdict table
+   says.
 
 When a verification ends, record its verdict. On a run that reaches Step 6b,
-the fixer of a candidate that ends REFUTED, OUT-OF-SCOPE or NITS, or whose
-rating is not fixable, is stopped and discarded (lookahead.md Step L1), and
+the fixer of a candidate that ends REFUTED, UNCONFIRMED, OUT-OF-SCOPE or NITS,
+or whose rating is not fixable, is stopped and discarded (lookahead.md Step L1), and
 Step 6b's merge (lookahead.md Step L2) takes each candidate as soon as it is
 verified and its fixer is done.
 
@@ -546,8 +556,39 @@ fixed state. Every other nested candidate that items 2 and 3 keep is verified,
 including one whose `base_holds` is はい; the lookahead reports it as a miss of
 the original review.
 
-Step 7 starts only when every axis file is handled and every dispatched
-candidate is verified (and, when the lookahead has started, when it is done).
+Step 7 starts only when every axis file is handled, those of the follow-up round
+included, every dispatched candidate is verified, and Step 5d is done (and, when
+the lookahead has started, when it is done).
+
+### The follow-up round (once)
+
+Once per run, never in a nested review. An empty finding
+list does not say whether the worker looked and found nothing or never looked;
+its record does.
+
+1. When you handle an axis file, check the worker's record against the paths
+   file, with the axes the worker owns (`1`, or `1,2,3,4` at light depth):
+   `python3 -I ~/.claude/skills/change-review/scripts/check_record.py <work dir>/record-axis<N>.json <paths file> <axes> > <work dir>/check-axis<N>.json; echo "exit=$?"`.
+   Exit 2 means an invalid record: ask the worker to rewrite it, as for an
+   invalid axis file.
+2. Once every launched worker's axis file is handled, write
+   `<work dir>/followup-axis<N>.json` with `jq` for each axis worker that has
+   anything in it: `missing` and `unsettled` from its own check, and `leads`,
+   every lead of any record whose `axis` it owns. Leave out a lead that matches
+   a candidate of this run, or that Step 6 would suppress.
+3. Send each of those workers one `SendMessage`: "Follow-up: follow the section
+   Follow-up of worker.md.", the follow-up file, and the output file
+   `<work dir>/axis<N>-more.json` (`axis-all-more.json` at light depth). A
+   worker that cannot be reached is relaunched with its Step 4 prompt plus this
+   message. Verification and the lookahead go on meanwhile.
+4. Handle the `-more.json` files like any axis file, and check the rewritten
+   records once more. There is no second round: what is still missing or
+   unsettled goes to the report's 調べた範囲 (Step 7), and a lead that ended
+   未確認, or was raised during the follow-up, to 未解決の疑問.
+
+When a light run escalates before its follow-up round, the round goes to the
+four per-axis workers only: their records replace that of `axis-all`, whose
+leads still join theirs.
 
 ## Step 5: Verification phase
 
@@ -587,8 +628,15 @@ evidence than any agent's reasoning, and it costs a fraction as much.
   would route it. Record both runs. Code mode has no state before a change: a
   CONFIRMED candidate is OUT-OF-SCOPE only when its cause lies entirely outside
   `paths`.
-- Did not reproduce: the candidate is REFUTED. Record it as `withdrawn` with the
-  command and its output as the refuting evidence.
+- Did not reproduce: silence refutes nothing until the command has been shown to
+  detect the problem. Run the control: the same command on an input that
+  certainly has the claimed defect, such as a minimal synthetic input, or a
+  scratch copy with the defect put in by hand.
+  - The control shows the problem: the candidate is REFUTED. Record it as
+    `withdrawn`, with both commands and both outputs as the refuting evidence.
+  - The control shows nothing either, or none can be built: the command proves
+    nothing. Re-label the candidate 解釈依存 and send it through Step 5b, with
+    both outputs.
 - The command cannot be run here (needs deployed AWS resources, credentials the
   session lacks, a vendor console): do not guess and do not silently keep it.
   Re-label the candidate 解釈依存 and send it through Step 5b instead.
@@ -640,6 +688,7 @@ Verdicts and what to do with each:
 | Stage 1 | Stage 2 | Stage 3 | Verdict | Action |
 |---|---|---|---|---|
 | refuted | not run | not run | REFUTED | Drop. Cache as `withdrawn` with the refuting evidence, so no future run raises it. |
+| unconfirmed | not run | not run | UNCONFIRMED | Neither a finding nor refuted. List it under 未解決の疑問 with `missing_fact`. PR mode caches it there, never as `withdrawn`: nothing contradicted it, and a `withdrawn` row would suppress it for good. |
 | survived | PR-specific, or in the code under review | high, medium or low | SURVIVES | Report it with the Stage 3 severity. Attach the refutation attempt's evidence to strengthen the write-up. |
 | survived | PR-specific, or in the code under review | nits | NITS | Not a finding. List it under nits with the Stage 3 reason, `stage1_evidence` as its 論拠 and `stage3_evidence` as its 否定の根拠; cache as `nits`. |
 | survived | repo-wide, outside the code under review, or already settled | not run | OUT-OF-SCOPE | Do NOT drop. Cache as `out-of-scope` and report it under 別作業候補 with the evidence that put it there. |
@@ -672,6 +721,35 @@ is not enough: a true fact that hurts no one now is a nit (Severity).
   now, on a run that reaches Step 6b. The first fixable rating of a run is its
   trigger (Step 4). When the rating is not fixable (low on a re-review), stop
   its fixer if it has one; the report lists it under 未深掘り with that reason.
+
+### Step 5d: Combination pass (once)
+
+Steps 5a to 5c judge every candidate alone, so a fact that is harmless only
+because of a condition that another verified fact removes stays a nit. This pass
+looks for exactly that, with one agent. It does not run in a nested review or
+with `trial:`.
+
+1. Start it when every candidate raised so far, the follow-up round included, is
+   verified. Count the facts: this run's candidates that ended CONFIRMED,
+   SURVIVES, NITS or OUT-OF-SCOPE, plus the `open` and `nits` rows of the
+   digest. With fewer than two facts, or none from this run, skip the pass.
+2. Write `<work dir>/verified.json` with `jq`, without printing it: per
+   candidate of this run, its id, verdict, severity, the reason for its harm or
+   its absence (Stage 3 or Step 5c), and the evidence of that reason.
+3. Launch one `Agent` call, with `model: "sonnet"`. Its prompt carries only:
+   "Read `~/.claude/skills/change-review/combiner.md` in full and follow it. You
+   are `combine`."; the target; `<work dir>/candidates.json`;
+   `<work dir>/verified.json`; the digest, if any; the diff path or the file
+   list; the tree; the context file; and its output file
+   `<work dir>/axis-combined.json`.
+4. Handle that file like any axis file (Step 4b items 1 to 4), without a record.
+   Each candidate is verified like any other, at any depth by its own refuter
+   when it is 解釈依存. The facts in its `combines` are established; only the
+   links between them, and the harm, are in question.
+5. One that ends as a finding is reported on its own, with the ids it joins; the
+   facts keep their own ratings. One that ends NITS is dropped, neither listed
+   nor cached: its facts already are. Neither counts for the escalation
+   (Step 4b).
 
 ## Step 6: Deduplication
 
@@ -709,6 +787,10 @@ and Step 9 records the outcome under the same id (pr-mode.md Step 9).
   finding. The one exception is the canonical clause — if there
   is a genuine purely technical point left, raise it and say explicitly that it is
   being raised despite the accepted tradeoff, and why.
+- Matches an unanswered `未検証` item of 未解決の疑問: not new. While the fact the
+  item names is still missing, keep the item and spend nothing on it. When this
+  change, a comment or a source now within reach supplies the fact, verify the
+  candidate, and close the item with the outcome (pr-mode.md Step 9).
 - Matches another reviewer's finding: merge them into one entry, credit the
   other reviewer, and drop ours if theirs is equivalent or stronger.
 - Local mode, matches an entry of the `findings:` file: not new. Mark it
@@ -755,7 +837,8 @@ is one object. Each object has these keys:
 | `verification_kind` | 機械検証可能 or 解釈依存 |
 | `fix` | 修正案 |
 | `axes` | Array of the axis numbers whose workers raised it |
-| `verdict` | CONFIRMED, SURVIVES, NITS or OUT-OF-SCOPE |
+| `verdict` | CONFIRMED, SURVIVES, NITS, UNCONFIRMED or OUT-OF-SCOPE |
+| `missing_fact` | For verdict UNCONFIRMED, the fact that could not be established and where it could be; otherwise null |
 | `harm` | 実害: the Step 5c reason |
 | `still_present` | The matched `findings:` id, or null |
 | `base_holds` | 基点で成立: はい, いいえ or 不明, with its evidence |
@@ -772,10 +855,11 @@ instead of writing from the start. Open with the summary lines, then one
 chapter per axis.
 
 ```
-新規 N件 / nits X件 / 既出につき抑制 M件 / 根拠不足で不採用 G件 / 反証により却下 K件 / 別作業候補 S件 / 未深掘り U件
+新規 N件 / nits X件 / 既出につき抑制 M件 / 根拠不足で不採用 G件 / 反証により却下 K件 / 未確認 H件 / 別作業候補 S件 / 未深掘り U件
 先読み T件: 残す a / 修正案を直す c / 人に返す d / 修正のレビューで見つかった見落とし m件
 対象: <owner>/<repo>#<number> <head sha 短縮> (前回レビュー: <sha 短縮> / <日付>)
 深さ: <フル | 軽量> (<pr-mode.md Step 2b の理由>)
+調べた範囲: <examined>/<pairs> 組 (ファイル × 観点)
 ```
 
 新規 counts findings only; nits are counted apart and never appear in the
@@ -786,8 +870,10 @@ mode it is `対象: <repo> <rev 短縮> <paths>`. The fourth line appears in PR
 mode only; its reason is the one `<work dir>/depth.json` records, for example
 `軽量 (前回のフル実行からの PR 自身の変更 23 行、基準 71 行以下)`,
 `フル (base を取り込み、差分の差を計算できない)` or
-`フル (軽量で開始し、high の指摘が出たためフルに昇格)`. With `trial:`, the first line
-is omitted and the findings are grouped by source instead of by axis. With
+`フル (軽量で開始し、high の指摘が出たためフルに昇格)`. The last line adds up
+`examined` and `pairs` of the final record checks (Step 4b), one per axis; it is
+omitted with `trial:`. With `trial:`, the first line
+is omitted too, and the findings are grouped by source instead of by axis. With
 `--fast`, the second line is `先読み: 省略 (--fast)`. On a run without a
 trigger (Step 4), it is
 `先読み: 対象なし (軽量の再レビューで、修正を試す high・medium の指摘なし)` on a
@@ -796,8 +882,9 @@ deferred run, and `先読み: 対象なし (修正を試す指摘なし)` otherw
 Then, per axis: each finding as `path:line`, severity, the point, the evidence
 URL in `<...>`, the concrete impact scenario, and its 実害. State how each was verified —
 the reproduction command for a 機械検証可能 finding, or that it survived
-staged refutation for a 解釈依存 one. Axes with nothing to report say so in
-one line.
+staged refutation for a 解釈依存 one. An axis with nothing to report says so in
+one line, with the number of files its worker examined; never write 問題なし for
+a file the record does not list as examined.
 
 A finding that the lookahead fixed is reported with what its fix showed:
 
@@ -847,8 +934,13 @@ After the axes, the closing sections:
 - 未深掘り — every candidate the lookahead did not fix, and why. On a
   re-review this includes every low finding, with the reason
   `2 回目以降のレビューのため、修正を試すのは high と medium のみ`.
-- 未解決の疑問 — including any candidate that could not be verified at all, named
-  explicitly as 未検証 rather than folded in with the verified ones.
+- 調べた範囲 — every file and axis the final record check still reports as
+  `missing`, `unsettled` or `not_examined`, with the reason, grouped by axis. When
+  there is none, the one line `変更した全ファイルを全観点で調べました。`. This section
+  says what was looked at, never that nothing was overlooked.
+- 未解決の疑問 — every candidate that ended UNCONFIRMED and every lead left 未確認,
+  each named 未検証 with the fact that is missing and how to establish it, never
+  folded in with the verified ones.
 - 実行できなかった確認 — each check the lookahead marked 実行できず, with its
   error and the exact setup command for the user.
 - 後片付け — every worktree this run created, what it holds, and the exact
