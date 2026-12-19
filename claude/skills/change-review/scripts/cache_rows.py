@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Read the rows of a change-review PR cache without printing the cache.
+"""Read the rows of a Markdown PR cache, the format change-review used before its store.
+
+repo_db.py uses this module to import such caches. No review runs it.
 
 The cache is an active file (<owner>__<repo>__<number>.md) plus an optional
 history directory (<owner>__<repo>__<number>.history/, one Markdown file per
@@ -30,8 +32,7 @@ long path. A --paths-file with no line keeps no row.
 Output: one compact JSON object per line. --count prints one JSON object with
 the number of distinct finding ids, trial ids and other-reviewer rows.
 --digest prints one tab-separated line per finding row instead: id, file:line,
-status and the first 80 characters of the 要旨. It is the dedup digest that
-SKILL.md Step 4 hands to the agents, who look single rows up with --path.
+status and the first 80 characters of the 要旨.
 Schema v1 caches (no severity column, no history directory) are read too.
 """
 import argparse

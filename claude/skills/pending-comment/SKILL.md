@@ -40,7 +40,7 @@ the files the helper names. The session to search is `${CLAUDE_SESSION_ID}`.
 
 All GitHub access goes through the helper. Never call `gh` yourself: the helper
 checks every line against the diff, cannot submit a review, and records what it
-posted in the change-review cache. This file says all you need about it; do not
+posted in the change-review store. This file says all you need about it; do not
 read its source.
 
     ~/.claude/skills/pending-comment/pending.py collect ...
@@ -60,7 +60,7 @@ Run `pending.py collect --session ${CLAUDE_SESSION_ID}` with these flags:
 | earlier findings that are still open (既出未対応) | `--open` |
 | named ids | `--ids F-001,F-002` |
 | leave an id out | `--exclude F-003` |
-| findings in full that are not in the cache | `--pr <URL> --paths <file>,<file>` |
+| findings in full that are not in the store | `--pr <URL> --paths <file>,<file>` |
 
 Without a selection flag it picks the run's new findings, or, when the run
 raised none, the earlier open ones, or else the run's nits. `left_out` lists
@@ -110,7 +110,7 @@ Write `comments_file` with one `Write` call:
 <body>
 ```
 
-The reader is the PR's author, who has seen neither the report nor the cache.
+The reader is the PR's author, who has seen neither the report nor the store.
 The user reads every comment before submitting, and asked for comments of 1 to
 3 lines because long ones are tiring to read through.
 

@@ -15,7 +15,7 @@ yet. You look at nothing else.
 ## Before you start
 
 1. Read the context file. Its settled decisions and user constraints bind you.
-2. Read the Severity section of SKILL.md:
+2. Read the Severity and Live evidence sections of SKILL.md; both bind you:
    `sed -n '/^## Severity$/,/^## Step 4/p' ~/.claude/skills/change-review/SKILL.md`.
 3. Read the sections Rules, Each finding and Output of worker.md; they bind you:
    `sed -n '/^## Rules$/,$p' ~/.claude/skills/change-review/worker.md`. You write

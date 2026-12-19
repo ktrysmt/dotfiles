@@ -323,7 +323,7 @@ Step L0 item 5 is complete.
    verification ended NITS or UNCONFIRMED, with its rating if it has one, in the
    candidate shape. In PR
    mode, add every row of the cache, whatever its status:
-   `python3 -I <skill>/scripts/cache_rows.py <cache file> > <run dir>/cache-rows.jsonl`
+   `python3 -I <skill>/scripts/repo_db.py rows <owner>__<repo> --pr <number> --kind finding > <run dir>/cache-rows.jsonl`
    (`<skill>` is `~/.claude/skills/change-review`). Build the file with `jq`,
    without printing the rows. Skip this item when `merges.json` records no
    merged candidate: Step L3 does not run, and nothing else reads the file.
@@ -458,8 +458,8 @@ for the parts of the final report that no later step changes:
   per-axis chapters with each finding's point, evidence, 実害 and
   verification, 別作業候補, nits, 未解決の疑問, and the design-document
   alignment.
-- In PR mode, prepare the Step 9 rows for the findings of this review in
-  `<work dir>/cache-rows.txt`.
+- In PR mode, prepare the rows of pr-mode.md Step 9 for the findings of this
+  review in `<work dir>/cache-write.json`.
 - Step L4 and Step 7 then add the lookahead's results to the draft instead of
   writing the report from the start. Re-read every drafted claim against the
   final results before the report goes out.

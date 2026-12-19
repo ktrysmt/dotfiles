@@ -35,7 +35,8 @@ def main():
     n = 0
     for fp in sorted(glob.glob(os.path.join(sys.argv[1], "*.json"))):
         try:
-            r = json.load(open(fp, encoding="utf-8"))
+            with open(fp, encoding="utf-8") as fh:
+                r = json.load(fh)
         except (OSError, ValueError) as e:
             print(f"skip {fp}: {e}", file=sys.stderr)
             continue

@@ -11,32 +11,29 @@ you start.
 1. Read the context file. Its settled decisions, in the file its `settled`
    names (null means none), are closed like 確定した設計判断. Its user
    constraints bind you.
-2. Read the Severity section of SKILL.md:
+2. Read the Severity and Live evidence sections of SKILL.md; both bind you:
    `sed -n '/^## Severity$/,/^## Step 4/p' ~/.claude/skills/change-review/SKILL.md`.
 3. Read each candidate you own from the candidates file:
    `jq -c '.[] | select(.id == "<id>")' <candidates file>`.
 4. With a fixes file: each entry carries the evidence the outer review already
    established. Reuse it; look up only what the candidate newly relies on.
-5. Never read the dedup context whole: the cache file, its history directory
-   and the `findings:` file grow with every round. Stage 2 asks whether the
+5. Never read the dedup context whole: the PR's rows and the `findings:` file
+   grow with every round. Stage 2 asks whether the
    prior review already settled a candidate; look its file up in the full rows
    when it reaches that question. Never put a path taken from the change into
    a command line, quoted or not: a file name can carry shell syntax. Write the
    candidate's path, one per line, to `lookup.txt` in your scratch directory
    with the `Write` tool, and pass that file:
-   - cache file and history directory:
-     `grep -nF -f <scratch>/lookup.txt <cache file> <history dir>/*.md`
-     shows every row that names the file, in any section. An id can appear in
-     several history files; the latest row is the one in force, and
-     `python3 -I ~/.claude/skills/change-review/scripts/cache_rows.py <cache file> --paths-file <scratch>/lookup.txt`
-     prints each id's latest row, including a row whose `file:line` names the
-     file by an abbreviation of its path.
+   - the PR's rows in the store, when the prompt gives `<owner>__<repo>` and the
+     PR number:
+     `python3 -I ~/.claude/skills/change-review/scripts/repo_db.py rows <owner>__<repo> --pr <number> --paths-file <scratch>/lookup.txt`
+     prints every row of any kind that names the file, in full.
    - `findings:` file:
      `jq -c --rawfile p <scratch>/lookup.txt '($p | split("\n") | map(select(. != ""))) as $ps | .[] | select((.location // "") as $l | any($ps[]; . as $x | $l | contains($x)))' <findings file>`
 
    The digest `dedup.tsv` the prompt may name lists the same rows shortened
-   (id, file:line, status, the first 80 characters of the 要旨), for the files
-   the change touches only; it does not replace the lookup. A `comments.json`
+   (PR, id, date, status, place, the first 120 characters of the text), for the
+   files the change touches only; it does not replace the lookup. A `comments.json`
    the prompt names, on a first review, is the whole context: read it whole.
 
 ## The three stages
@@ -69,6 +66,14 @@ assumed? Stage 1 ends in one of three ways:
 When you refute by a command that shows nothing, first show that the command
 detects the problem where it certainly exists (SKILL.md Step 5a, the control).
 Without that, the silence is UNCONFIRMED at most.
+
+A candidate with `other_pr` was judged before, on another pull request. Print
+those rows first, with
+`python3 -I ~/.claude/skills/change-review/scripts/repo_db.py rows <owner>__<repo> --pr <PR> --ids <id>,<id>`.
+Their evidence counts once you have confirmed it at this revision; their verdict
+does not. When yours on the facts differs, say in `stage1_reason` what made the
+difference: the code, the evidence, or the judgement. Their scope never decides
+yours.
 
 A candidate with `combines` joins facts this run already verified. Take the facts
 as established and attack the links: does the effect of one really reach the
@@ -114,7 +119,9 @@ start the next.
 ## Re-checking open findings
 
 Only when your prompt says so: pr-mode.md Step 2c hands you `open` rows of the
-cache instead of candidates. The three stages above do not apply. For each row,
+cache instead of candidates. Print them with
+`python3 -I ~/.claude/skills/change-review/scripts/repo_db.py rows <owner>__<repo> --pr <number> --ids <id>,<id>`.
+The three stages above do not apply. For each row,
 establish what became of it between the old head and the new head the prompt
 names. The author's reply, a commit message, or the cited lines having changed
 establishes nothing by itself.

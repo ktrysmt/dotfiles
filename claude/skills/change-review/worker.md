@@ -3,8 +3,8 @@
 You are an axis worker of change-review. Your launch prompt is short on
 purpose: it names you, the target, what to read, the dedup context, the axis or
 axes you own, the context file, any `questions:`, whether this is a nested
-review, the paths file and your record file, and your output file. Everything else you need is in this file. Read
-it in full before you start.
+review, the units file and your record file, and your output file. Everything
+else you need is in this file. Read it in full before you start.
 
 ## Before you review
 
@@ -12,29 +12,25 @@ it in full before you start.
    intent is what the change or the code is meant to do; judge it against that.
    Its settled decisions, in the file its `settled` names (null means none),
    are closed like 確定した設計判断. Its user constraints bind you.
-2. Read the Severity section of SKILL.md:
+2. Read the Severity and Live evidence sections of SKILL.md; both bind you:
    `sed -n '/^## Severity$/,/^## Step 4/p' ~/.claude/skills/change-review/SKILL.md`.
 3. Read the 注意事項 of the canonical checklist; they bind you:
    `sed -n '/^注意事項$/,/^```$/p' ~/.claude/skills/change-review/SKILL.md`.
 4. Read the dedup context the prompt names, but not whole. It is a digest and
    the full rows behind it. The digest `dedup.tsv` has one tab-separated row
-   (id, file:line, status, the first 80 characters of the 要旨) per earlier
-   finding of any status in a file the change touches: read it. Never read the
-   cache file, its history directory or the `findings:` file whole, and never
-   copy them. The digest omits findings in the files the change does not touch
-   and shortens each 要旨, so before you write a finding, look its file up in
+   (PR, id, date, status, place, the first 120 characters of the text) per
+   earlier row of this PR that names a file the change touches, findings,
+   decisions, questions, notes and other reviewers' rows alike: read it. Never
+   read the `findings:` file whole, and never copy it. The digest omits rows on
+   files the change does not touch and shortens each text, so before you write a finding, look its file up in
    the full rows. Never put a path taken from the change into a command line,
    quoted or not: a file name can carry shell syntax. Write the file's path,
    one per line, to `lookup.txt` in your scratch directory with the `Write`
    tool, and pass that file:
-   - cache file and history directory:
-     `grep -nF -f <scratch>/lookup.txt <cache file> <history dir>/*.md` shows
-     every row that names the file, in any section, other reviewers' rows and
-     sections outside the schema included. An id can appear in several
-     history files; the latest row is the one in force, and
-     `python3 -I ~/.claude/skills/change-review/scripts/cache_rows.py <cache file> --paths-file <scratch>/lookup.txt`
-     prints each id's latest row, including a row whose `file:line` names the
-     file by an abbreviation of its path.
+   - the PR's rows in the store, when the prompt gives `<owner>__<repo>` and the
+     PR number:
+     `python3 -I ~/.claude/skills/change-review/scripts/repo_db.py rows <owner>__<repo> --pr <number> --paths-file <scratch>/lookup.txt`
+     prints every row of any kind that names the file, in full.
    - `findings:` file:
      `jq -c --rawfile p <scratch>/lookup.txt '($p | split("\n") | map(select(. != ""))) as $ps | .[] | select((.location // "") as $l | any($ps[]; . as $x | $l | contains($x)))' <findings file>`
 
@@ -45,6 +41,26 @@ it in full before you start.
    `accepted-tradeoff` entries are closed unless there is a purely technical
    residue worth stating; label such a point as that residue. When the prompt
    says there is no dedup context, there is none.
+5. Read `other-prs.tsv` whole when the prompt names it: what reviews of the
+   repository's other pull requests recorded on the files under review, one
+   tab-separated row each (PR, id, date, status, place, the first 120 characters
+   of the text). Print full rows with
+   `python3 -I ~/.claude/skills/change-review/scripts/repo_db.py rows <owner>__<repo> --pr <PR> --ids <id>,<id>`.
+   These rows save you work; they close nothing, because the code may have moved
+   on since. Confirm at this revision the lines a row rests on before you rely
+   on it. By status:
+   - `withdrawn`: when its refuting evidence still holds, do not raise the point;
+     record it in `examined` with that evidence. When the row only says that
+     something could not be confirmed, or its evidence no longer holds, the
+     question is open.
+   - `open`, `resolved`, `out-of-scope`, `nits`: the facts held there. Raise the
+     point only when this change introduces it, makes it worse, brings it back or
+     relies on it; otherwise record it in `examined`.
+   - `accepted-tradeoff`, `decision`: agreed with the author of that pull request.
+     Raise it only when this change alters what the agreement rested on, and say
+     what.
+   - `question`, `note`: an open question you may now be able to answer, and what
+     an earlier run learned about the code.
 
 ## What to read
 
@@ -72,24 +88,38 @@ before the output file. Prose values are in Japanese.
 ```json
 {
   "examined": [
-    {"paths": ["path/to/file"], "axis": 1,
+    {"units": ["path/to/file#name", "path/to/other#*"], "axis": 1,
      "checked": "the property you checked, as one concrete question",
      "result": "問題なし | 候補 | 未確認",
      "basis": "observed | inferred",
      "evidence": "path:line with the text, or a command with its output line"}
   ],
-  "not_examined": [{"paths": ["path/to/file"], "axis": 1, "reason": "..."}],
+  "not_examined": [{"units": ["path/to/file#name"], "axis": 1, "reason": "..."}],
   "leads": [
     {"location": "path/to/file:42", "axis": 3,
      "suspicion": "what may go wrong", "missing": "what you would need to know"}
+  ],
+  "structure": [
+    {"fact": "what holds between two or more places of the code",
+     "evidence": "path:line and path:line, with the text of each"}
   ]
 }
 ```
 
-- Every file of the paths file appears, for each axis you own, in `examined` or
-  `not_examined`, spelled as the paths file spells it. Files share an entry only
-  when the same check covered each of them. A script compares the record with
-  the paths file.
+- The units file lists the elements under review, made by a script from the code:
+  `jq -r '.changed[] | "\(.unit)\t\(.kind)\t\(.lines | tostring)\(if .deleted then "\tdeleted" else "" end)"' <units file>`
+  and
+  `jq -r '.related[] | "\(.unit)\t\(.lines | tostring)\t\(.via | map("\(.relation) \(.unit)") | join("; "))"' <units file>`.
+  Let these lists, not your impression of the diff, decide what you read.
+- Every changed unit appears, for each axis you own, in `examined` or
+  `not_examined`, spelled as the units file spells it. Every related unit appears
+  too when you own the axis in `related_axis`: there the question is whether it
+  still holds beside the change. For a deleted unit, ask what still relies on it.
+- Units share an entry only when the same check covered each of them.
+  `<path>#*` stands for every unit of a file, under the same condition. A script
+  compares the record with the units file.
+- A unit's name says where to look, not where to stop: the cause or the effect of
+  a problem may lie anywhere.
 - `basis` is `observed` only when you read the lines or ran the command that
   settles the question, and `evidence` shows them. Anything you concluded from a
   name, a convention or a neighbouring file is `inferred`. An `inferred` 問題なし
@@ -98,15 +128,20 @@ before the output file. Prose values are in Japanese.
   look; a false `examined` hides a defect from everyone.
 - `leads` holds what you noticed but cannot ground, and what lies outside your
   axis. Name the axis it belongs to. Do not chase a lead of another axis.
+- `structure` holds at most five facts about how the code fits together that you
+  had to work out, that no single place in the code states, and that a later
+  review of these files would have to work out again: for example, that one
+  setting is written in two places that must agree. Not what the change does, and
+  nothing you only suspect. `[]` is fine.
 
 ## Follow-up
 
 The main session may message you once after your output file is done, naming a
-follow-up file with `missing` (files you recorded nowhere), `unsettled` (your
+follow-up file with `missing` (units you recorded nowhere), `unsettled` (your
 問題なし entries without an observation) and `leads` (raised by any worker, on
 your axis).
 
-1. Examine each `missing` file and settle each `unsettled` entry by observation.
+1. Examine each `missing` unit and settle each `unsettled` entry by observation.
 2. For each lead, establish what it is missing. It becomes a finding, or an
    `examined` entry with 問題なし and its evidence, or one with 未確認 that names
    what is still missing.
@@ -191,6 +226,7 @@ prose values in Japanese; keep code, paths, commands and quotes as they are.
     "verification_kind": "機械検証可能 | 解釈依存",
     "verification_command": "the command, or null",
     "fix": "修正案, or null",
+    "other_pr": ["#<PR> <id> of each other-prs.tsv row this finding repeats or contradicts"],
     "base_holds": "nested review only, else null",
     "original_consequence": "nested review only, else null",
     "fix_ids": "array with a fixes file, else null"

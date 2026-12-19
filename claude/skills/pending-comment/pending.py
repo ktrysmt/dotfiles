@@ -13,11 +13,11 @@ raised none, the open findings of earlier runs; when there are none either, the
 run's nits. --nits adds the run's nits, --open the earlier open findings, and
 --ids picks exactly the named rows, posted ones included. --paths picks no row:
 it only lists the commentable lines of the named files, for findings that are
-not in the cache.
+not in the store.
 
 post reads the comment bodies from COMMENTS_MD, validates them, creates the
 caller's pending review or adds to the one that exists, reads the comments back
-to confirm their lines, and records them in the change-review cache. It never
+to confirm their lines, and records them in the change-review store. It never
 submits a review: no code path here sends an `event`.
 
 COMMENTS_MD:
@@ -48,6 +48,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 CONTEXT = os.path.expanduser("~/.claude/pr-context")
 PR_URL = re.compile(r"github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)")
 CACHE_REF = re.compile(r"pr-context/(?:_stats/)?([A-Za-z0-9-]+)__([A-Za-z0-9._-]+?)__(\d+)(?!\d)")
+STORE_REF = re.compile(r"repo_db\.py load ([A-Za-z0-9-]+)__([A-Za-z0-9._-]+) (\d+)(?!\d)")
 RUN_DIR = re.compile(r"(/[^\s\"'\\;$]+/scratchpad/(\d+)-\d{8}T\d{6}Z)")
 REPORT = re.compile(r"^(?:新規 \d+|対象[:：])", re.MULTILINE)
 LOCATION = re.compile(r"^(.+?):(\d+)(?:\s*[-〜~]\s*(\d+))?")
@@ -56,16 +57,15 @@ FILE_HEADER = re.compile(r"^<!-- pending-comment ([^/\s]+)/([^#\s]+)#(\d+) head=
 COMMENT_HEADER = re.compile(r"^<!-- comment (.+?) -->\s*$")
 ATTR = re.compile(r'(\w+)=(?:"([^"]*)"|(\S+))')
 DISCUSSION = re.compile(r"discussion_r(\d+)")
-UNPOSTED = re.compile(r"^(.*\S)\s*\|\s*pending\s*\|\s*$")
 
 
 class Fail(Exception):
     pass
 
 
-def load_cache_rows():
-    path = os.path.join(HERE, "..", "change-review", "scripts", "cache_rows.py")
-    spec = importlib.util.spec_from_file_location("cache_rows", path)
+def load_repo_db():
+    path = os.path.join(HERE, "..", "change-review", "scripts", "repo_db.py")
+    spec = importlib.util.spec_from_file_location("repo_db", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -125,8 +125,7 @@ class PR:
     def __init__(self, owner, repo, number):
         self.slug, self.number = f"{owner}/{repo}", int(number)
         self.api = f"repos/{owner}/{repo}/pulls/{number}"
-        self.key = f"{owner}__{repo}__{number}"
-        self.cache = os.path.join(CONTEXT, self.key + ".md")
+        self.repo_key, self.key = f"{owner}__{repo}", f"{owner}__{repo}__{number}"
         info = json.loads(gh(self.api))
         self.head, self.state = info["head"]["sha"], info["state"]
         self.title, self.url = info["title"], info["html_url"]
@@ -179,7 +178,7 @@ def read_session(session):
                     if part.get("type") == "tool_use":
                         raw = json.dumps(part.get("input"), ensure_ascii=False)
                         runs += [(m[1], m[2]) for m in RUN_DIR.finditer(raw)]
-                        refs += [m.groups() for m in CACHE_REF.finditer(raw)]
+                        refs += [m.groups() for r in (CACHE_REF, STORE_REF) for m in r.finditer(raw)]
                     elif part.get("type") == "text" and REPORT.search(part["text"]):
                         report = part["text"]
     return runs, refs, report
@@ -306,28 +305,21 @@ def anchor(pr, location, reviewed, texts):
     return {**out, "commentable": False, "why": "the line is outside the diff"}
 
 
-def frontmatter(path, key):
-    with open(path, encoding="utf-8") as fh:
-        for line in fh.read().split("\n---", 1)[0].splitlines():
-            if line.startswith(key + ":"):
-                return line.split(":", 1)[1].strip()
-    return None
-
-
 def collect(a):
     ids = [x for x in re.split(r"[,\s]+", a.ids or "") if x]
     exclude = set(re.split(r"[,\s]+", a.exclude or ""))
     owner, repo, number, run, report = resolve(a.pr, a.session)
     pr = PR(owner, repo, number)
     rows, trials, reviewed = [], {}, None
-    if os.path.exists(pr.cache):
-        cr = load_cache_rows()
-        rows = cr.collect(pr.cache, None, "findings")
-        trials = {t.get("finding"): t for t in cr.collect(pr.cache, None, "trials")}
-        reviewed = frontmatter(pr.cache, "last_reviewed_head_sha")
+    store = load_repo_db()
+    db = store.open_store(CONTEXT, pr.repo_key)
+    if db:
+        rows = store.select(db, pr=number, kinds=("finding",))
+        trials = {t["finding"]: t for t in store.select(db, pr=number, kinds=("trial",))}
+        reviewed = store.load(db, number)[0].get("last_reviewed_head_sha")
     unknown = [i for i in ids if i not in {r["id"] for r in rows}]
     if unknown:
-        raise Fail(f"not in the cache {pr.cache}: {', '.join(unknown)}")
+        raise Fail(f"not in the store for {pr.key}: {', '.join(unknown)}")
 
     cands = by_id([os.path.join(run, "candidates.json")]) if run else {}
     mine = pr.my_comments()
@@ -338,14 +330,14 @@ def collect(a):
     def new(r):
         if first is not None:
             return int(re.match(r"F-(\d+)", r["id"])[1]) >= first
-        return r["status"] == "open" or bool(run and r["source"].startswith(os.path.basename(run)))
+        return r["status"] == "open" or bool(run and (r["source"] or "").startswith(os.path.basename(run)))
 
     found, earlier, nits, skipped, raised = [], [], [], [], False
     for r in rows:
         if r.get("status") not in ("open", "nits") or (r["status"] == "nits" and not new(r)):
             continue
         raised = raised or (r["status"] == "open" and new(r))
-        if r.get("submitted", "").startswith("posted") or on_pr & set(DISCUSSION.findall(r.get("evidence") or "")):
+        if (r.get("submitted") or "").startswith("posted") or on_pr & set(DISCUSSION.findall(r.get("evidence") or "")):
             skipped.append(r["id"])
         elif r["id"] not in exclude:
             (nits if r["status"] == "nits" else found if new(r) else earlier).append(r)
@@ -367,7 +359,7 @@ def collect(a):
         i = r["id"]
         item = {"id": i, "kind": "nit" if r.get("status") == "nits" else "finding",
                 "severity": r.get("severity"), "status": r.get("status"), "location": r.get("location"),
-                "anchor": anchor(pr, r.get("location", ""), reviewed, texts),
+                "anchor": anchor(pr, r.get("location") or "", reviewed, texts),
                 "claim": r.get("claim"), "evidence": r.get("evidence")}
         an = item["anchor"]
         near = [x for x in mine if x["path"] == an.get("path") and (
@@ -538,62 +530,13 @@ def norm(s):
 
 
 def record(pr, review_id, posted):
-    """Set 提出 to posted: in the cache for an open row, in a new history file for a closed one."""
-    if not os.path.exists(pr.cache):
-        return ["no cache file; nothing recorded"]
-    cr = load_cache_rows()
-    rows = {r["id"]: r for r in cr.collect(pr.cache, None, "findings")}
-    hdir = pr.cache[:-len(".md")] + ".history"
-    notes, closed, edits = [], {}, {}
-    for i, url in posted.items():
-        if i not in rows:
-            notes.append(f"{i}: no cache row")
-            continue
-        if rows[i].get("submitted") == "posted":
-            continue
-        src = rows[i]["source"]
-        path = pr.cache if src == os.path.basename(pr.cache) else os.path.join(hdir, src)
-        with open(path, encoding="utf-8") as fh:
-            lines = fh.read().split("\n")
-        hits = [n for n, ln in enumerate(lines) if re.match(rf"\|\s*{re.escape(i)}\s*\|", ln)]
-        m = UNPOSTED.match(lines[hits[-1]]) if hits else None
-        if not m:
-            notes.append(f"{i}: 提出 is not `pending`; row left as it is")
-            continue
-        row = f"{m[1]}; 投稿 <{url}>（pending review {review_id}） | posted |"
-        if path == pr.cache:
-            edits[hits[-1]] = row
-        else:
-            top = hits[-1]
-            while top and lines[top - 1].startswith("|"):
-                top -= 1
-            closed.setdefault((lines[top], lines[top + 1]), []).append(row)
-    if closed:
-        # One file per second at most: a history file is never overwritten.
-        while True:
-            now = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
-            path = os.path.join(hdir, f"{pr.number}-{now}.md")
-            if not os.path.exists(path):
-                break
-            time.sleep(1)
-        with open(path, "x", encoding="utf-8") as fh:
-            fh.write("## 既出の指摘\n" + "".join(
-                f"\n{head}\n{sep}\n" + "\n".join(body) + "\n" for (head, sep), body in closed.items()))
-        notes.append(f"closed rows written again to {path}")
-    if edits:
-        with open(pr.cache, encoding="utf-8") as fh:
-            lines = fh.read().split("\n")
-        for n, row in edits.items():
-            lines[n] = row
-        tmp = pr.cache + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines))
-        os.replace(tmp, pr.cache)
-    after = {r["id"]: r for r in cr.collect(pr.cache, None, "findings")}
-    if len(after) < len(rows):
-        notes.append(f"CACHE LOST ROWS: {len(rows)} before, {len(after)} after")
-    done = [i for i in posted if after.get(i, {}).get("submitted") == "posted"]
-    return [f"提出 = posted: {', '.join(done) or 'none'}", *notes]
+    """Set `submitted` to posted in the change-review store."""
+    store = load_repo_db()
+    db = store.open_store(CONTEXT, pr.repo_key)
+    if db is None:
+        return ["no store for this repository; nothing recorded"]
+    done, notes = store.mark_posted(db, str(pr.number), {i: (url, review_id) for i, url in posted.items()})
+    return [f"submitted = posted: {', '.join(done) or 'none'}", *notes]
 
 
 def post(a):

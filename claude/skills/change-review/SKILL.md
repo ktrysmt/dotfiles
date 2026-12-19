@@ -10,7 +10,7 @@ description: >-
   "このコードの問題点を洗い出して", "PRなしでこのコードをレビューして",
   "指摘を実際に直して確かめて", "次のレビューを先読みして",
   "このレビューコメントは直す価値があるか試して", "review this PR",
-  "review this diff", "review this code". PR mode keeps a per-PR cache under
+  "review this diff", "review this code". PR mode keeps a per-repository store under
   ~/.claude/pr-context, so a re-review reads only the incremental diff and new
   comments and never repeats a settled finding. Every candidate is verified by
   a command or a staged refutation and rated by its present harm; one whose
@@ -45,14 +45,14 @@ and are read only by whoever needs them, when they apply:
 
 | File | Read by, when | Holds |
 |---|---|---|
-| `~/.claude/skills/change-review/pr-mode.md` | The main session, when Step 0 resolves PR mode | The GitHub rules, the cache (Step 1 and its schema), the PR fetch (Step 2), the review depth (Step 2b), posting (Step 8), the cache write-back (Step 9) |
+| `~/.claude/skills/change-review/pr-mode.md` | The main session, when Step 0 resolves PR mode | The GitHub rules, the store and the cache (Step 1), the PR fetch (Step 2), the review depth (Step 2b), posting (Step 8), the cache write-back (Step 9) |
 | `~/.claude/skills/change-review/lookahead.md` | The main session, right after Step 4 launches the axis workers, on every run except a nested review or a `--fast` run; on a deferred run (Step 4), only when its lookahead starts | The lookahead: per-finding fixers, the three-way merge, the review of the fixes, the integration |
 | `~/.claude/skills/change-review/fixer.md` | Each fixer of the lookahead, in full; the main session reads only its Rules section, as lookahead.md directs | The Rules that bind the main session and every fixer, and the fixer's steps |
 | `~/.claude/skills/change-review/worker.md` | Each axis worker, never the main session | The worker's rules, its rating, its output shape |
 | `~/.claude/skills/change-review/refuter.md` | Each refuter, never the main session | The three stages, the refuter's output shape |
 | `~/.claude/skills/change-review/combiner.md` | The combiner of Step 5d, never the main session | How verified facts are checked for harm they only do together |
 | `~/.claude/skills/change-review/DESIGN.md` | Nobody at run time; a person revisiting the design | Why the steps are built this way, with the statistics behind each choice |
-| `~/.claude/skills/change-review/scripts/` | Run by the main session, except `migrate_v1.py` | `cache_rows.py` (cache rows as JSON, or as the dedup digest), `pr_interdiff.sh` (the PR's own change between two reviewed states), `threshold.py` (the light-depth threshold), `check_record.py` (what a worker's record leaves unexamined, Step 4b), `checks_cache.py` (the lookahead's check list, saved per PR), `migrate_v1.py` (migrates v1 caches outside any review, pr-mode.md Cache layout) |
+| `~/.claude/skills/change-review/scripts/` | Run by the main session; `repo_db.py` also by workers and refuters, to look rows up | `repo_db.py` (the store: what every review of the repository recorded, pr-mode.md The store), `structure.py` (the elements of the code under review, Step 4), `check_record.py` (what a worker's record leaves unexamined, Step 4b), `pr_interdiff.sh` (the PR's own change between two reviewed states), `threshold.py` (the light-depth threshold), `checks_cache.py` (the lookahead's check list, saved per PR). No run calls `cache_rows.py`, which `repo_db.py` uses to import old caches, or `migrate_v1.py`, which the store made obsolete |
 
 A nested review is a run marked `invoked-by: lookahead`: the lookahead runs it
 to review its own fixes. It is local mode, skips Step 6b, and reads neither
@@ -138,7 +138,7 @@ no forecast of the next round.
 |---|---|
 | PR URL or number | Target PR. Optional; see Step 0. |
 | Any other URL | Design document. Used for axis 2 (docs alignment). |
-| `--fresh` | PR mode. Ignore the existing cache, refetch everything, rebuild the cache. |
+| `--fresh` | PR mode. Review as if there were no cache: refetch everything, at full depth. The results are still added to the existing rows. |
 | `--no-cache` | PR mode. Neither read nor write the cache for this run. |
 | `--full` | PR mode. Run a re-review at full depth even when pr-mode.md Step 2b would choose light. |
 | `--allow-setup` | Lets the lookahead run the repository's own documented setup command inside the worktrees it created (lookahead.md). |
@@ -204,8 +204,9 @@ Code mode reads these fields from the prompt, one per line. `axes:`,
    number, `local-<short base sha>` or `code-<short rev sha>`, then `-` and
    the UTC timestamp that `date -u +%Y%m%dT%H%M%SZ` prints, and nothing else
    (for example `1269-20261130T055000Z`) — and use `<scratchpad>/<run id>/`.
-   Never name a run id yourself or add a word to it: PR-mode history files are
-   named after it and ordered by its timestamp (pr-mode.md Cache layout).
+   Never name a run id yourself or add a word to it: the rows this run writes to
+   the store carry it, and the `pending-comment` skill finds the work directory
+   by it.
    Every file this run writes goes under the work directory, except the PR
    cache.
 7. PR mode: Read `~/.claude/skills/change-review/pr-mode.md` in full now. Its
@@ -312,6 +313,32 @@ A nit is not a finding. Nothing raises it as a 指摘事項:
 Never inflate a nit to low to keep it in the report, and never deflate real
 harm to nits to shorten the report: either error defeats the rating.
 
+## Live evidence
+
+`access.aws` of the context file (Step 4) lists the AWS identities that work in
+this session. With one, deployed state is a primary source like the repository,
+and "the repository does not show it" ends no question that a read can settle.
+
+- When a question turns on deployed state — an effective policy, a setting,
+  whether a resource exists, what a log recorded — read it with the identity of
+  that account, prefixing the command with its `command_prefix`. Before you leave
+  such a question open (UNCONFIRMED, 未確認, a lead), run the read, and quote the
+  error when it fails.
+- Read only: `describe-*`, `get-*`, `list-*`, `head-*`, `lookup-events`,
+  `filter-log-events`, `iam simulate-*`. Never run an operation that creates,
+  changes, starts, invokes or deletes anything, and never log in, switch
+  profiles or assume a role.
+- Never fetch a credential, a secret value, or the contents of an object or a
+  message, even where the operation is a read: no `secretsmanager
+  get-secret-value`, no `ssm get-parameter*` with `--with-decryption`, no
+  `s3api get-object`, no `ecr get-login-password`, no `sts get-*-token`. Compare
+  metadata instead. Narrow every read with `--query`, so that an environment
+  variable or a token does not land in a file by accident.
+- Such evidence holds for one account, one region and one moment. Quote the
+  command, the output line, the account, the region and the UTC time. The state
+  of one account says nothing about another, and the deployed state is the one
+  before this change: that it differs from the change is no defect.
+
 ## Step 4: Parallel fan-out — one agent per axis
 
 Step 2 wrote what is under review to the work directory — `diff.patch` or
@@ -327,15 +354,21 @@ hand-off drops it. With `context:`, use that file as is. Otherwise write
   the user suspects is wrong with it, verbatim.
 - `design_docs`: every design-document URL in the arguments or the prompt.
 - `settled`: the path of the decisions already agreed with the author. PR mode:
-  `<work dir>/settled.txt`, the 確定した設計判断 section of the cache file,
-  cut out with
-  `awk '/^## /{p = ($0 ~ /^## 確定した設計判断/)} p' <cache file> > <work dir>/settled.txt`
-  (the cache file's other sections reach the agents through the digest below,
-  not through `settled`); the cache file itself for a v1 cache (pr-mode.md
-  Step 1 item 5), whose sections outside the schema may hold decisions; or
-  `<work dir>/comments.json` on a first review. Local mode and code mode: null.
+  `<work dir>/settled.jsonl`, written with
+  `python3 -I ~/.claude/skills/change-review/scripts/repo_db.py rows <owner>__<repo> --pr <number> --kind decision > <work dir>/settled.jsonl`;
+  or `<work dir>/comments.json` on a first review. Local mode and code mode: null.
 - `user_constraints`: every constraint the user stated in this session,
   verbatim.
+- `access`: `{"aws": [{"account", "arn", "region", "command_prefix", "checked_at"}], "aws_note": null}`,
+  the identities agents may read deployed state with (Live evidence). Take every
+  identity that `aws sts get-caller-identity` has already shown in this session,
+  whoever ran it, with the prefix that made it work (for example
+  `AWS_PROFILE=<name>`, or an empty string). When the session has shown none
+  and the change involves AWS (infrastructure code, IAM, SDK calls, AWS resource
+  names), run `aws sts get-caller-identity` once. When it fails, or there is no
+  `aws` command, write `"aws": []` with the reason in `aws_note`, tell the user
+  at once in one line that the review goes on without the live environment, and
+  go on. A nested review takes the outer run's file as it is.
 
 Write an empty value as null or `[]` rather than leaving a key out, so a reader
 can tell "none" from "not passed". Every worker, every refuter, every fixer
@@ -343,23 +376,22 @@ and every nested review receives the path.
 
 The deduplication context. No worker and no refuter reads it whole: it grows
 with every round, and each agent would read it again. Build a digest of it once
-here, and pass the digest together with the paths a lookup reads. The digest
-`<work dir>/dedup.tsv` has one tab-separated row per earlier finding of any
-status, history included, whose file the change touches: id, file:line, status,
-and the first 80 characters of the 要旨. First write the paths file
+here, and pass the digest together with the way to look rows up. The digest
+`<work dir>/dedup.tsv` has one tab-separated row per earlier row of this PR, of
+any kind and status, that names a file the change touches: PR, id, date, status,
+place, and the first 120 characters of the text. First write the paths file
 `<work dir>/touched.txt`, the files the change touches, one per line (renamed
 files appear under both names):
-`cd <work dir> && { git apply --numstat -z diff.patch | tr '\0' '\n' | cut -f3-; sed -n 's/^rename from //p' diff.patch; } | sort -u > touched.txt`.
+`cd <work dir> && { git apply --numstat -z diff.patch | tr '\0' '\n' | cut -f3-; sed -n 's/^rename from //p' diff.patch; } | LC_ALL=C sort -u > touched.txt`.
+Keep `LC_ALL=C`: in a UTF-8 locale, macOS `sort -u` treats different Japanese
+names as equal and drops all but one.
 Never take the paths from the `---` and `+++` lines: a binary file, a mode
 change and a pure rename have none. The work directory lies in no repository;
 in a subdirectory of one, `git apply` ignores the paths outside it. In code
 mode the paths file is `<work dir>/files.txt`.
 - PR mode, re-review:
-  `python3 -I ~/.claude/skills/change-review/scripts/cache_rows.py <cache file> --digest --paths-file <work dir>/touched.txt > <work dir>/dedup.tsv`.
-  Pass the digest, and for lookups only the cache file
-  (`~/.claude/pr-context/<owner>__<repo>__<number>.md`) and its history
-  directory (`<owner>__<repo>__<number>.history/`, pr-mode.md Cache layout).
-  Apart from the digest, do not copy their rows into a scratchpad file. On a
+  `python3 -I ~/.claude/skills/change-review/scripts/repo_db.py digest <owner>__<repo> --pr <number> --paths-file <work dir>/touched.txt > <work dir>/dedup.tsv`.
+  Pass the digest, and for lookups `<owner>__<repo>` and the PR number. On a
   first review, pass `<work dir>/comments.json` instead, with no digest. With
   `--no-cache` and no comments, there is no dedup context, and the agents are
   told so explicitly.
@@ -369,9 +401,48 @@ mode the paths file is `<work dir>/files.txt`.
   `jq -r --rawfile ps <paths file> '($ps | split("\n") | map(select(. != ""))) as $p | .[] | select((.location // "") as $l | any($p[]; . as $x | $l | contains($x))) | [.id, .location, (.status // .severity // ""), ((.claim // "")[:80])] | @tsv' <findings file> > <work dir>/dedup.tsv`,
   and pass the digest and the `findings:` file, the latter for lookups only.
 
+Other pull requests. The context above knows this pull request only. What the
+reviews of the repository's other pull requests recorded on the same files comes
+from the store (pr-mode.md The store). In every mode, except a nested review and
+a run with `--no-cache`, run:
+
+- Local mode and code mode only, since pr-mode.md Step 1 did it in PR mode:
+  `python3 -I ~/.claude/skills/change-review/scripts/repo_db.py init <owner>__<repo> --existing; echo "exit=$?"`,
+  with `<owner>` and `<repo>` from `git -C <repo> remote get-url origin`. Exit 2
+  means that no review of the repository is recorded: skip the next command, and
+  name no such file to the agents.
+- `python3 -I ~/.claude/skills/change-review/scripts/repo_db.py digest <owner>__<repo> --exclude <number> --paths-file <paths file> > <work dir>/other-prs.tsv`,
+  without `--exclude` in local mode and code mode.
+
+Pass `<work dir>/other-prs.tsv` and `<owner>__<repo>` to every worker and refuter
+with the dedup context. It suppresses nothing by itself (Step 6).
+
 The digest is a prefetch, not the whole context: every worker and refuter
 looks a candidate's file up in the full rows before it relies on the digest
-(worker.md item 4, refuter.md item 4).
+(worker.md item 4, refuter.md item 5).
+
+The structure. Except in a nested review, split what is under review into its
+elements — functions, types, Terraform blocks, document sections, YAML keys — so
+that the records can say which of them were looked at:
+`python3 -I ~/.claude/skills/change-review/scripts/structure.py <tree> <work dir>/units.json --patch <work dir>/diff.patch; echo "exit=$?"`,
+with `--files <work dir>/files.txt` instead of `--patch` in code mode. `<tree>` is
+the post-change state the workers read. With `axes:`, add `--related-axis` with
+the number of the axis that judges consistency, or 1 when none does. The script
+never asks a model, so nothing is left out because someone did not think of it:
+
+- `changed`: every element the change touches, deleted ones included. Each
+  changed line belongs to exactly one; what has no name of its own is
+  `<path>#~rest` or `<path>#~file`. Each is examined on every axis.
+- `related`: the elements outside the change that use a changed one, or that a
+  changed line uses, found by name. Each is examined on the related axis only
+  (axis 2), for whether it still holds beside the change.
+- `skipped`: what the script saw but did not list, such as a name that too many
+  elements use. The report says so (Step 7).
+
+Never print the file; take counts from the summary line. When the script fails,
+write `{"related_axis": 2, "changed": [], "related": [], "files": {}}` with one
+`<path>#~file` entry in `changed` per line of the paths file (`unit` and `path`),
+and say in the report that the structure could not be read.
 
 Fan the axes out to parallel workers, one per axis. At light depth (pr-mode.md
 Step 2b, or `light: true`) there is one worker instead, `axis-all`, which owns
@@ -451,12 +522,13 @@ Each worker's prompt is short, and carries only:
   - With `fixes:`: the fixes file path.
   - Code mode: the file list `<work dir>/files.txt` and the tree
     `<work dir>/tree`.
-- The dedup context paths, or "There is no dedup context."
+- The dedup context paths, or "There is no dedup context."; and
+  `<work dir>/other-prs.tsv` with `<owner>__<repo>`, when it was written.
 - The axis or axes it owns, quoted from Step 3 or from `axes:`.
 - The `questions:` text, if given.
 - The context file path.
-- Except in a nested review: the paths file, `<work dir>/touched.txt` or
-  `<work dir>/files.txt`, and the record file path.
+- Except in a nested review: the units file `<work dir>/units.json`, and the
+  record file path.
 - In a nested review: "This is a nested review: fill `base_holds` and
   `original_consequence`."
 - The output file path.
@@ -465,7 +537,7 @@ The worker's rules, its rating, the 根拠 it must quote and the JSON shape of
 its findings are in worker.md. Its output is a JSON array of finding objects
 with the keys `location`, `axes`, `severity`, `claim`, `evidence` (an array of
 `{source, quote}`), `impact`, `harm`, `verification_kind`,
-`verification_command`, `fix`, and, where they apply, `base_holds`,
+`verification_command`, `fix`, `other_pr`, and, where they apply, `base_holds`,
 `original_consequence` and `fix_ids`.
 
 ## Step 4b: Handle each axis as it reports
@@ -485,7 +557,8 @@ For each new axis file:
 1. Validate it with `jq empty <file>`. On failure, send the worker the error
    with `SendMessage` and ask it to rewrite the file; handle the file when it
    is valid. Give each finding an id, unique within this run (in PR mode,
-   continue the cache's F-ids, so that Step 9 keeps them), and append the
+   numbered from `next_finding` of `<work dir>/cache.jsonl`, so that Step 9 keeps
+   them), and append the
    objects with their ids to `<work dir>/candidates.json` with `jq`, without
    printing them. Print only `{id, location, severity, claim,
    verification_kind}` per new candidate. A candidate that duplicates one
@@ -566,9 +639,9 @@ Once per run, never in a nested review. An empty finding
 list does not say whether the worker looked and found nothing or never looked;
 its record does.
 
-1. When you handle an axis file, check the worker's record against the paths
+1. When you handle an axis file, check the worker's record against the units
    file, with the axes the worker owns (`1`, or `1,2,3,4` at light depth):
-   `python3 -I ~/.claude/skills/change-review/scripts/check_record.py <work dir>/record-axis<N>.json <paths file> <axes> > <work dir>/check-axis<N>.json; echo "exit=$?"`.
+   `python3 -I ~/.claude/skills/change-review/scripts/check_record.py <work dir>/record-axis<N>.json <work dir>/units.json <axes> > <work dir>/check-axis<N>.json; echo "exit=$?"`.
    Exit 2 means an invalid record: ask the worker to rewrite it, as for an
    invalid axis file.
 2. Once every launched worker's axis file is handled, write
@@ -637,8 +710,8 @@ evidence than any agent's reasoning, and it costs a fraction as much.
   - The control shows nothing either, or none can be built: the command proves
     nothing. Re-label the candidate 解釈依存 and send it through Step 5b, with
     both outputs.
-- The command cannot be run here (needs deployed AWS resources, credentials the
-  session lacks, a vendor console): do not guess and do not silently keep it.
+- The command cannot be run here (it needs an account that `access` does not
+  list, a change to deployed resources, a vendor console): do not guess and do not silently keep it.
   Re-label the candidate 解釈依存 and send it through Step 5b instead.
 
 Candidates that belong here in practice: a linter or validator that rejects the
@@ -755,26 +828,22 @@ with `trial:`.
 
 Step 4b runs this step on each candidate as it arrives, before Step 5, so that
 nothing is spent verifying or fixing a known finding. Match every candidate
-against the dedup context. In PR mode on a re-review that is the cache: the
-sections of the cache file that pr-mode.md Step 1 read (the open rows of
-既出の指摘, 確定した設計判断, 他レビュアの指摘), and the rows of the history
-directory that concern the candidate's file. Look those up per candidate,
-without reading the history whole. Never put a path taken from the change into
+against the dedup context. In PR mode on a re-review that is the cache: what
+pr-mode.md Step 1 loaded (the open findings, the decisions, other reviewers'
+rows, the open questions), and the closed rows that concern the candidate's file.
+Look those up per candidate. Never put a path taken from the change into
 a command line, quoted or not: a file name can carry shell syntax. Write the
 candidate's path, and its old path when this change renamed the file, one per
 line, to `<work dir>/lookup.txt` with the `Write` tool, then run
-`grep -nF -f <work dir>/lookup.txt <cache file> <history dir>/*.md` for every
-row that names the path, and
-`python3 -I ~/.claude/skills/change-review/scripts/cache_rows.py <cache file> --paths-file <work dir>/lookup.txt`
-for each finding id's latest row; the latter also finds a row whose
-`file:line` names the file by an abbreviation of its path. On a first review
+`python3 -I ~/.claude/skills/change-review/scripts/repo_db.py rows <owner>__<repo> --pr <number> --paths-file <work dir>/lookup.txt`
+for every row of any kind that names the path. On a first review
 the dedup context is `<work dir>/comments.json`. In local mode and code mode it
 is the `findings:` file. When the context file's `settled` is not null, also
 match against the decisions it holds. Match on `file:line` plus semantic
 equivalence of the 要旨, not string equality — the same defect moves lines
-between pushes.
+between pushes. A row's `element` stays the same when its lines move.
 
-A PR-cache `nits` row whose 根拠URL cell lacks `否定の根拠:` was cached by an
+A `nits` row whose `evidence` lacks `否定の根拠:` was cached by an
 earlier version of this skill on a worker's word, unverified. It suppresses
 nothing: a candidate matching it goes on to Step 4b's gate and verification,
 and Step 9 records the outcome under the same id (pr-mode.md Step 9).
@@ -791,6 +860,11 @@ and Step 9 records the outcome under the same id (pr-mode.md Step 9).
   item names is still missing, keep the item and spend nothing on it. When this
   change, a comment or a source now within reach supplies the fact, verify the
   candidate, and close the item with the outcome (pr-mode.md Step 9).
+- Matches a row of `other-prs.tsv`: not suppressed for that. The other review
+  judged another state of the code, and its scope was the other pull request.
+  Add the row to the candidate's `other_pr` (`#<PR> <id>`) when the worker did
+  not, and verify the candidate as usual, starting from that row (refuter.md
+  Stage 1).
 - Matches another reviewer's finding: merge them into one entry, credit the
   other reviewer, and drop ours if theirs is equivalent or stronger.
 - Local mode, matches an entry of the `findings:` file: not new. Mark it
@@ -859,7 +933,8 @@ chapter per axis.
 先読み T件: 残す a / 修正案を直す c / 人に返す d / 修正のレビューで見つかった見落とし m件
 対象: <owner>/<repo>#<number> <head sha 短縮> (前回レビュー: <sha 短縮> / <日付>)
 深さ: <フル | 軽量> (<pr-mode.md Step 2b の理由>)
-調べた範囲: <examined>/<pairs> 組 (ファイル × 観点)
+調べた範囲: <examined>/<pairs> 組 (要素 × 観点)。変更 <changed> 要素、関係 <related> 要素
+実環境: <AWS アカウント ID とロール名 | 参照なし (<理由>)>
 ```
 
 新規 counts findings only; nits are counted apart and never appear in the
@@ -870,9 +945,11 @@ mode it is `対象: <repo> <rev 短縮> <paths>`. The fourth line appears in PR
 mode only; its reason is the one `<work dir>/depth.json` records, for example
 `軽量 (前回のフル実行からの PR 自身の変更 23 行、基準 71 行以下)`,
 `フル (base を取り込み、差分の差を計算できない)` or
-`フル (軽量で開始し、high の指摘が出たためフルに昇格)`. The last line adds up
+`フル (軽量で開始し、high の指摘が出たためフルに昇格)`. The 調べた範囲 line adds up
 `examined` and `pairs` of the final record checks (Step 4b), one per axis; it is
-omitted with `trial:`. With `trial:`, the first line
+omitted with `trial:`. The 実環境 line comes from `access`; it is omitted when the
+change does not involve AWS. When it says 参照なし, add how many items of
+未解決の疑問 a read of the live environment would settle. Never write the ARN. With `trial:`, the first line
 is omitted too, and the findings are grouped by source instead of by axis. With
 `--fast`, the second line is `先読み: 省略 (--fast)`. On a run without a
 trigger (Step 4), it is
@@ -883,8 +960,10 @@ Then, per axis: each finding as `path:line`, severity, the point, the evidence
 URL in `<...>`, the concrete impact scenario, and its 実害. State how each was verified —
 the reproduction command for a 機械検証可能 finding, or that it survived
 staged refutation for a 解釈依存 one. An axis with nothing to report says so in
-one line, with the number of files its worker examined; never write 問題なし for
-a file the record does not list as examined.
+one line, with the number of elements its worker examined; never write 問題なし
+for an element the record does not list as examined. A finding with `other_pr` names
+those pull requests and ids, and, when its verdict on the facts differs from
+theirs, what made the difference.
 
 A finding that the lookahead fixed is reported with what its fix showed:
 
@@ -934,10 +1013,12 @@ After the axes, the closing sections:
 - 未深掘り — every candidate the lookahead did not fix, and why. On a
   re-review this includes every low finding, with the reason
   `2 回目以降のレビューのため、修正を試すのは high と medium のみ`.
-- 調べた範囲 — every file and axis the final record check still reports as
+- 調べた範囲 — every element and axis the final record check still reports as
   `missing`, `unsettled` or `not_examined`, with the reason, grouped by axis. When
-  there is none, the one line `変更した全ファイルを全観点で調べました。`. This section
-  says what was looked at, never that nothing was overlooked.
+  there is none, the one line `変更した全要素を全観点で調べました。`. Then one line for
+  what `structure.py` did not list (`skipped` and `collapsed` in the units file),
+  if anything: the names, and how many elements use them. This section says what
+  was looked at, never that nothing was overlooked.
 - 未解決の疑問 — every candidate that ended UNCONFIRMED and every lead left 未確認,
   each named 未検証 with the fact that is missing and how to establish it, never
   folded in with the verified ones.

@@ -15,199 +15,107 @@ SKILL.md's Step 7.
 - Diffs and comment streams are long output: write them to files under the work
   directory, as SKILL.md's Hard rules require, and read only the items you need.
 
-## Cache layout
+## The store
 
 Everything lives under `~/.claude/pr-context/`, under HOME on purpose: review
 work often happens inside a throwaway worktree (`tmp-*`) that gets deleted, and
-a repo-local `.claude/` cache would vanish with it and would dirty the
+a repo-local `.claude/` directory would vanish with it and would dirty the
 repository.
 
-| Path | Holds | Read by the main session |
+| Path | Holds | Read and written by |
 |---|---|---|
-| `<owner>__<repo>__<number>.md`, the cache file | The frontmatter, the `open` findings, 確定した設計判断, the 他レビュアの指摘 rows with no outcome yet, the 未解決の疑問 items still unanswered | In full, in Step 1 |
-| `<owner>__<repo>__<number>.history/<run id>.md`, the history directory | One file per run: the findings, 他レビュアの指摘 rows and 未解決の疑問 items that run closed, and its 修正の試行 rows. Written once, never edited | Never whole: by `grep -nF` per candidate (SKILL.md Step 6) and through `<skill>/scripts/cache_rows.py` |
-| `_stats/<owner>__<repo>__<number>__<run id>.json` | One record per run (Step 9), the input of the light-depth threshold | Never: `<skill>/scripts/threshold.py` reads it |
-| `<owner>__<repo>__<number>.checks.json` | The check commands the lookahead derived from the repository's CI definitions, with the listing of the files they came from (lookahead.md Step L0) | Never: `<skill>/scripts/checks_cache.py` reads and writes it |
+| `<owner>__<repo>.sqlite3`, the store | What the reviews of every pull request of the repository recorded | `<skill>/scripts/repo_db.py` only |
+| `_backup/<owner>__<repo>.sqlite3` | The store as it was before the last write | `repo_db.py write` |
+| `_stats/<owner>__<repo>__<number>__<run id>.json` | One record per run (Step 9), the input of the light-depth threshold | Step 9 writes it; `<skill>/scripts/threshold.py` reads it |
+| `<owner>__<repo>__<number>.checks.json` | The check commands the lookahead derived from the repository's CI definitions, with the listing of the files they came from (lookahead.md Step L0) | `<skill>/scripts/checks_cache.py` |
+| `<owner>__<repo>__<number>.md` and `.history/` | The Markdown caches of earlier versions of this skill | `repo_db.py` imports each once and never changes it. Never read or write them yourself |
 
-The cache file stays small however many rounds a PR goes through, because a
-row or item leaves it the moment it is closed: a finding when its status is no
-longer `open`, a 他レビュアの指摘 row when its 統合結果 records an outcome, a
-未解決の疑問 item when it is answered or no longer asks anything (Step 9
-item 3). Only 確定した設計判断 is never pruned: it is what keeps an agreed point
-from being raised again. The history keeps every closed row and item, so
-nothing is ever lost.
+In this skill, "the cache" of a pull request means its rows in the store. Never
+open the store with `sqlite3` or any other tool: `repo_db.py` checks every write
+and refuses a bad one whole. `python3 -I <skill>/scripts/repo_db.py --help`
+documents the commands; a run uses these:
 
-A v1 cache (Step 1 item 5) of an open PR can be migrated before its next
-review, so that review reads a small v2 file and may run light:
-`python3 -I <skill>/scripts/migrate_v1.py` does what Step 9 item 2 does and
-fills in the base shas a v1 cache lacks; its docstring says how. It is a
-maintenance command for the user, never run by a review. Without `--apply` it
-changes no cache file: it prints the result per cache and writes the would-be
-files under `~/.claude/pr-context/_migrate_preview/`. Run it with `--apply`
-only on the user's explicit approval in the session, since it rewrites cache
-files; each is copied to a `.bak` file first.
+- `repo_db.py init <owner>__<repo>` creates the store, or brings it up to date.
+  Report every `warning:` line it prints to the user.
+- `repo_db.py load <owner>__<repo> <number>` prints what a run needs of its own PR.
+- `repo_db.py digest` and `repo_db.py rows` look rows up by path, in short and in
+  full (SKILL.md Steps 4 and 6).
+- `repo_db.py write` applies a run's results (Step 9).
 
-A row id resolves to its latest row: a row in a later history file replaces an
-earlier one, and a row in the cache file replaces any history row. History
-files are ordered by the UTC timestamp in their names, which is why a run id
-has exactly the form SKILL.md Step 0 gives; `cache_rows.py` orders a file
-whose name lacks one by its modification time, and warns. `cache_rows.py`
-applies this rule; use it rather than reading rows yourself:
+Kinds of rows, each with the PR it belongs to and an id that never changes:
 
-- `python3 -I <skill>/scripts/cache_rows.py <cache file> --status open` — the
-  open findings, one JSON object per line.
-- `... --trials` — the 修正の試行 rows.
-- `... --count` — the number of distinct finding ids, trial ids and other
-  reviewers' rows, for Step 9's check.
-- `... --digest --paths-file <file>` — the dedup digest that SKILL.md Step 4
-  hands to the agents instead of the cache: one tab-separated line (id,
-  file:line, status, the first 80 characters of the 要旨) per finding row of any
-  status, history included, whose file:line contains a line of `<file>`, or
-  names that path by an abbreviation (`OPERATION:137`). `--path <text>`,
-  repeatable, filters the same way, with or without `--digest`.
+| Kind | Id | Columns |
+|---|---|---|
+| `finding` | `F-<n>` | `location`, `claim` (要旨, one line), `axes`, `severity`, `status`, `evidence` (根拠), `submitted` (提出), `element` |
+| `decision` | `N-<hash>` | `text`: an agreed decision (確定した設計判断), with the URL of the comment that settled it |
+| `question` | `N-<hash>` | `text`: an open question (未解決の疑問), and who owes the answer; `closed` |
+| `note` | `N-<hash>` | `text`: how the code fits together, as a run found it, with its `path:line` |
+| `reviewer` | `R-<hash>` | `reviewer`, `location`, `claim`, `relation` to our findings, `outcome` (統合結果); `closed` |
+| `trial` | `T-<n>` | `finding`, `verdict` (判定), `chain` (連鎖), `record` |
+
+Write every `location` as the file's path relative to the repository root,
+exactly as the diff names it, then `:` and the line; never an abbreviation.
+Paths in a `text` are written the same way. Rows are found by that path. The
+store sets `element`, the code element the line lies in (SKILL.md Step 4), by
+itself.
+
+A candidate that ended UNCONFIRMED, or a lead left 未確認, is a `question` of the
+form `未検証: <path:line> <要旨> / 足りない事実: <...> / 確かめ方: <...>` (SKILL.md
+Step 5b).
+
+`status` vocabulary (the store refuses any other):
+- open — raised, not yet addressed.
+- resolved — fixed in a later commit, as Step 2c established. Put what showed
+  the problem before and what shows its absence now in `evidence`. Nothing else
+  makes a finding `resolved`, since the status suppresses it for good.
+- withdrawn — retracted by us: the facts did not hold (Step 5a did not reproduce
+  it although its control did, or Step 5b Stage 1 refuted it). Put the refuting
+  evidence in `evidence`. A candidate that merely could not be confirmed is never
+  `withdrawn`: it is a `question`.
+- out-of-scope — the facts hold, but it is a repository-wide gap rather than a
+  defect of this PR (Step 5b Stage 2). Never raise it on this PR again; it stays
+  as a follow-up candidate. Put the repo-wide grep count in `claim`.
+- nits — the facts hold and it belongs to this PR, but no harm occurs now, or
+  the harm is negligible (SKILL.md Severity and Step 5c). It is not a finding:
+  never fixed, and posted only on request (Step 8). Raise it again only when a
+  later change makes the harm real, as a new finding. Put its nit line without
+  `path:line`, `<指摘> / <否定理由>` (SKILL.md Step 7), in `claim`, and
+  `論拠: <...> / 否定の根拠: <...>` in `evidence`. A `nits` row whose `evidence`
+  lacks `否定の根拠:` was recorded unverified by an earlier version of the skill;
+  it suppresses nothing (SKILL.md Step 6).
+- accepted-tradeoff — the author deliberately chose this; never raise it again
+- superseded — replaced by another finding; put the successor id in `claim`
+
+`severity` vocabulary: high | medium | low | nits, as SKILL.md Step 5c rated it.
+Imported rows may hold `?` or none: their cache had no severity.
+
+`submitted` vocabulary: posted | pending.
+
+`verdict` vocabulary of a trial: 残す | 修正案を直す | 人に返す (lookahead.md
+Step L4). Imported rows may hold other values. `record` points into the
+scratchpad and may be gone later; `chain` is the durable record, so write it so
+it stands on its own.
 
 ## Step 1: Load the cache
 
 1. `mkdir -p ~/.claude/pr-context/_stats`
 2. With `--no-cache`: skip this step and Step 9 entirely. The run is a first
    review.
-3. With `--fresh`: do not read the cache, do the full fetch in Step 2, and run
-   at full depth. Step 9 still writes back without losing any existing row.
-4. Otherwise Read the cache file in full if it exists; it is the dedup context
-   with its history directory (SKILL.md Step 4). If it does not exist, this is
-   a first review: full fetch. Never Read the history directory whole. A v2
-   cache written before Step 9 pruned 他レビュアの指摘 and 未解決の疑問 can
-   still hold closed rows and items: read it in full this once, and Step 9
-   moves them to history.
-5. Schema: a cache file whose frontmatter has `schema_version: 2` follows the
-   schema below. One without it was written by an earlier version of this
-   skill (v1): the file holds every row, closed ones included, possibly in
-   sections outside the schema, and it has no history directory. Read it in
-   full as it is; this run is at full depth (Step 2b), and Step 9 migrates it.
+3. `python3 -I <skill>/scripts/repo_db.py init <owner>__<repo> > <work dir>/store.json`,
+   then
+   `python3 -I <skill>/scripts/repo_db.py load <owner>__<repo> <number> > <work dir>/cache.jsonl`.
+   The first line is the PR's state: `known` says whether an earlier run recorded
+   anything, and `next_finding` and `next_trial` are the first free ids. The
+   other lines are the open findings, the decisions, the open questions and other
+   reviewers' rows, and the notes that name no file.
+4. With `--fresh`: take only `next_finding` and `next_trial` from it, do the full
+   fetch in Step 2, and run at full depth. Step 9 still adds to the existing rows.
+5. Otherwise, when `known` is true, Read `<work dir>/cache.jsonl` in full: with
+   the rows looked up by path (SKILL.md Step 4) it is the dedup context. When
+   `known` is false, this is a first review: full fetch.
 
-A run that read a cache in item 4 is a re-review. Every other run is a first
+A run that read the cache in item 5 is a re-review. Every other run is a first
 review.
-
-## Cache schema (v2)
-
-The cache file is exactly this Markdown structure. Keep the section headings and
-the table columns unchanged so later runs can parse it. Write every `|` inside
-a table cell as `\|`: an unescaped one splits the cell and shifts the columns
-after it, and `cache_rows.py` then has to locate them, warning when it cannot.
-Write every `file:line` cell as the file's path relative to the repository
-root, exactly as the diff names it, then `:` and the line; never an
-abbreviation such as `OPERATION:137`. The agents and SKILL.md Step 6 look rows
-up by that path; `cache_rows.py` still matches the abbreviations that earlier
-runs wrote.
-
-```markdown
----
-schema_version: 2
-pr: <owner>/<repo>#<number>
-title: <PR title>
-state: <open|closed|merged>
-base: <baseRefName>
-head: <headRefName>
-last_reviewed_head_sha: <full sha reviewed last time>
-last_reviewed_base_sha: <merge-base of origin/<baseRefName> and that sha>
-last_reviewed_at: <ISO 8601>
-last_full_review_head_sha: <full sha of the last review run at full depth>
-last_full_review_base_sha: <merge-base of origin/<baseRefName> and that sha>
-last_seen_review_id: <max id from pulls/<n>/reviews>
-last_seen_issue_comment_id: <max id from issues/<n>/comments>
-last_seen_review_comment_id: <max id from pulls/<n>/comments>
-design_docs:
-  - <URL> | <version, Step 2b item 4>
----
-
-## 既出の指摘
-
-| id | file:line | 要旨(1行) | 観点 | severity | status | 根拠URL | 提出 |
-|---|---|---|---|---|---|---|---|
-| F-001 | path/to/file.tf:42 | 平文の資格情報が state に載る | 1 | high | open | <https://...> | posted |
-
-## 確定した設計判断
-
-- <agreed decision, one line each, with the comment URL that settled it>
-
-## 他レビュアの指摘
-
-| reviewer | file:line | 要旨 | 我々の指摘との関係 | 統合結果 |
-|---|---|---|---|---|
-| @someone | path/to/file.go:88 | ... | F-003 と同旨 | F-003 を取り下げ |
-
-## 未解決の疑問
-
-- <question, and who owes the answer>
-- 未検証: path/to/file.tf:42 <要旨> / 足りない事実: <...> / 確かめ方: <...>
-```
-
-A candidate that ended UNCONFIRMED, or a lead left 未確認, takes the `未検証`
-form (SKILL.md Step 5b). Its path is written as in a `file:line` cell, so that
-SKILL.md Step 6 finds the item by `grep`.
-
-The cache file's 既出の指摘 holds only `open` rows. A history file holds the
-same 既出の指摘 table for the rows its run closed, a 修正の試行 table, and the
-他レビュアの指摘 rows and 未解決の疑問 items its run closed (Step 9 item 3), each
-under the heading and table header the cache file uses:
-
-```markdown
-## 既出の指摘
-
-| id | file:line | 要旨(1行) | 観点 | severity | status | 根拠URL | 提出 |
-|---|---|---|---|---|---|---|---|
-
-## 修正の試行
-
-| trial | finding | 回数 | 判定 | 連鎖(1行) | 記録 |
-|---|---|---|---|---|---|
-| T-001 | F-002 | 1 | 修正案を直す | 修正で X の前提が崩れる。修正のレビューが副作用として指摘 | <results.json のパス> |
-
-## 他レビュアの指摘
-
-| reviewer | file:line | 要旨 | 我々の指摘との関係 | 統合結果 |
-|---|---|---|---|---|
-| @someone | path/to/file.go:88 | ... | F-003 と同旨 | F-003 を取り下げ |
-
-## 未解決の疑問
-
-- <item moved verbatim from the cache file>
-```
-
-status vocabulary (fixed, do not invent new values):
-- open — raised, not yet addressed. The only status in the cache file.
-- resolved — fixed in a later commit, as Step 2c established. Put what showed
-  the problem before and what shows its absence now in 根拠URL. Nothing else
-  makes a finding `resolved`, since the status suppresses it for good.
-- withdrawn — retracted by us: the facts did not hold (Step 5a did not reproduce
-  it although its control did, or Step 5b Stage 1 refuted it). Put the refuting
-  evidence in 要旨. A candidate that merely could not be confirmed is never
-  `withdrawn`: it is a `未検証` item of 未解決の疑問.
-- out-of-scope — the facts hold, but it is a repository-wide gap rather than a
-  defect of this PR (Step 5b Stage 2). Never raise it on this PR again; it stays
-  as a follow-up candidate. Put the repo-wide grep count in 要旨.
-- nits — the facts hold and it belongs to this PR, but no harm occurs now, or
-  the harm is negligible (SKILL.md Severity and Step 5c). It is not a finding:
-  never fixed, and posted only on request (Step 8). Raise it again only when a
-  later change makes the harm real, as a new finding. Put its nit line without
-  `path:line`, `<指摘> / <否定理由>` (SKILL.md Step 7), in 要旨, and
-  `論拠: <...> / 否定の根拠: <...>` in 根拠URL. A `nits` row whose 根拠URL lacks
-  `否定の根拠:` was cached unverified by an earlier version of the skill; it
-  suppresses nothing (SKILL.md Step 6).
-- accepted-tradeoff — the author deliberately chose this; never raise it again
-- superseded — replaced by another finding; put the successor id in 要旨
-
-severity vocabulary (fixed): high | medium | low | nits, as SKILL.md Step 5c
-rated it, or `?` for a row carried over from a v1 cache, which had no severity.
-
-提出 vocabulary (fixed): posted | pending
-
-修正の試行 判定 vocabulary (fixed): 残す | 修正案を直す | 人に返す
-(lookahead.md Step L4). 回数 is 1 for every new row. Rows written by the
-earlier, multi-round lookahead may hold a larger 回数 and the 判定 取り下げ,
-設計の問題 or 未確認; keep them as they are. The 記録 path points into the
-scratchpad and may be gone later; the 連鎖 cell is the durable record, so
-write it so it stands on its own.
 
 ## Step 2: Fetch the change (incremental fetch protocol)
 
@@ -222,12 +130,12 @@ write it so it stands on its own.
      skip the full diff fetch entirely. Do not re-read the PR diff. Then,
      without `--fast`, take the open findings that are fixable on a re-review
      (severity high, medium or `?`) and have no 修正の試行 row
-     (`cache_rows.py --status open` against `cache_rows.py --trials`). If
-     there are any, write SKILL.md Step 4's context file and run SKILL.md
+     (`python3 -I <skill>/scripts/repo_db.py rows <owner>__<repo> --pr <number> --kind finding --status open --untried`).
+     If there are any, write SKILL.md Step 4's context file and run SKILL.md
      Step 6b on exactly those, as with `trial:`; the lookahead's base is
      `headRefOid`, and its review of the fixes runs at full depth. Otherwise,
      or with `--fast`, go to Step 9. A `?` severity counts as fixable so that
-     no high or medium finding from a v1 cache is skipped.
+     no high or medium finding from an early cache is skipped.
    - Different: fetch the PR head and the base branch first, so the shas
      resolve locally even for a fork PR:
      `git fetch origin "pull/<number>/head"` and
@@ -235,7 +143,7 @@ write it so it stands on its own.
      `git merge-base origin/<baseRefName> <headRefOid>`. Then check for a
      history rewrite (below), and write the diff under review to
      `<work dir>/diff.patch`:
-     - A v2 cache:
+     - The cache has a `last_reviewed_base_sha`:
        `sh <skill>/scripts/pr_interdiff.sh <last_reviewed_base_sha> <last_reviewed_head_sha> <new base> <headRefOid> <work dir>/diff.patch > <work dir>/diff.stat 2>&1; echo "exit=$?"`.
        Exit 0: the `mode=` value in `diff.stat` says whether it is an
        incremental diff (the base did not move) or an interdiff (the author
@@ -247,7 +155,7 @@ write it so it stands on its own.
        than 0 or 1 means an error, with unspecified output
        (`git help merge-tree`, EXIT STATUS). Report the line the script
        printed, and proceed as for exit 3.
-     - A v1 cache, which has no `last_reviewed_base_sha`:
+     - It has none (an imported cache of an early version):
        `git diff <last_reviewed_head_sha>..<headRefOid> > <work dir>/diff.patch`.
        If the author took in the base branch, this diff carries the base
        branch's changes too; Step 2b runs at full depth anyway.
@@ -299,8 +207,9 @@ with that check as the reason. Light depth needs all of them.
 
 1. Re-review: Step 1 read a cache, and neither `--fresh`, `--no-cache` nor
    `--full` was given.
-2. Schema: the cache has `schema_version: 2`. A v1 cache records neither the
-   base nor the last full review, so nothing below could be checked.
+2. History: the cache has `last_full_review_head_sha`,
+   `last_full_review_base_sha` and `last_reviewed_base_sha`. Without them nothing
+   below could be checked.
 3. Continuity: no history rewrite and no mismatch in Step 2, and
    `pr_interdiff.sh` did not exit 3 or 4.
 4. Design documents unchanged. Get the current version of every design
@@ -349,17 +258,17 @@ having changed is a reason to look, not an observation.
 
 1. Once SKILL.md Step 4 has launched the axis workers, take the `open` rows whose
    file the change touches
-   (`python3 -I <skill>/scripts/cache_rows.py <cache file> --status open --paths-file <work dir>/touched.txt`),
+   (`python3 -I <skill>/scripts/repo_db.py rows <owner>__<repo> --pr <number> --kind finding --status open --paths-file <work dir>/touched.txt`),
    and every other `open` row that a new comment says is fixed. The remaining
    open rows stay as they are, unchecked.
 2. Re-check each between the old head (`last_reviewed_head_sha`) and the new one:
-   - A row whose 根拠URL holds a command: run it yourself on both, as SKILL.md
+   - A row whose `evidence` holds a command: run it yourself on both, as SKILL.md
      Step 5a does, in scratch copies.
    - The others: refuters, in batches of at most 8, named `recheck-b<n>`,
      launched as SKILL.md Step 5b launches refuters. The prompt carries only:
      "Read `~/.claude/skills/change-review/refuter.md` in full and follow its
-     section Re-checking open findings. You are <name>."; the cache file and the
-     ids; the repository, both head shas and the tree; the diff path; the three
+     section Re-checking open findings. You are <name>."; `<owner>__<repo>`, the PR
+     number and the ids; the repository, both head shas and the tree; the diff path; the three
      comment files; the context file; and the output file
      `<work dir>/recheck-b<n>.json`.
    - The old head no longer resolves (history rewritten): the control of SKILL.md
@@ -376,6 +285,13 @@ having changed is a reason to look, not an observation.
    any open finding of an earlier run. The report's 既出 section gives the state
    of every re-checked row with its evidence, and the number of open rows that
    were not re-checked.
+
+4. Open questions that can now be answered: for each `未検証` item of
+   未解決の疑問 whose missing fact a new comment supplies, or a read with this
+   run's `access` can supply (SKILL.md Live evidence), verify the point like a
+   candidate (SKILL.md Step 5b), whether or not a worker raised it again. Step 9
+   closes the item with the outcome. An item that stays unanswered is kept, with
+   the failed read quoted.
 
 SKILL.md Step 7 also waits for this step.
 
@@ -403,71 +319,52 @@ Do not post anything unless the user asked in this session. When asked:
   evidence lines. A posted nit carries no impact scenario and no fix.
 - Show the user what will be posted before posting when the finding count
   exceeds 5.
-- After posting, set 提出 to `posted` for each finding and each nit sent: in the
-  cache file for an open row; for a closed row, Step 9 writes the row again,
-  with `posted`, into this run's history file.
+- After posting, set `submitted` to `posted` for each finding and each nit sent:
+  in Step 9's file when Step 9 has not run yet, otherwise with one more
+  `repo_db.py write` whose `changed_findings` hold only `id` and `submitted`. The
+  `pending-comment` skill does this itself.
 
 ## Step 9: Write the cache back
 
-Mandatory at the end of every PR-mode run except `--no-cache`. Never overwrite
-a history file, and never drop a row: a full overwrite of the cache once
-destroyed the accumulated 既出の指摘 history.
+Mandatory at the end of every PR-mode run except `--no-cache`.
 
-1. Count before:
-   `python3 -I <skill>/scripts/cache_rows.py <cache file> --count > <work dir>/count.before.json`.
-   On a first review there is nothing to count.
-2. Migration, only for a v1 cache:
-   - Copy it first: `cp <cache file> <cache file without .md>.v1-<run id>.bak`.
-   - Write `<history dir>/<run id>-migrated.md`: every row of the v1
-     既出の指摘 table whose status is not `open`, under the v1 table header
-     exactly as it was; every 修正の試行 row; and every section outside the
-     schema (for example `## 提出状況`, `## 検証で棄却した候補 (再提起しないこと)`),
-     verbatim, each under its own heading.
-   - Then rewrite the cache file with one `Write` call (Step 1 read it in full)
-     in the v2 schema: its open rows with the severity column (`?` unless this
-     run rated the finding), 確定した設計判断, 他レビュアの指摘, 未解決の疑問.
-3. This run's history file, `<history dir>/<run id>.md`, written once with one
-   `Write` call, holding:
-   - every row this run closes: an open row that Step 2c found 修正済み
-     (`resolved`), and every new candidate that ended `withdrawn`, `out-of-scope` or `nits`;
-   - every row whose latest version changes without leaving history: an
-     unverified `nits` row that a candidate of this run matched (SKILL.md
-     Step 6), with that candidate's outcome; a closed row posted in Step 8;
-   - every 他レビュアの指摘 row and 未解決の疑問 item that is closed once this
-     run's entries are applied, moved verbatim, whether an earlier run left it
-     in the cache file or this run adds it. A 他レビュアの指摘 row is closed
-     when its 統合結果 records an outcome: the author addressed or answered the
-     point, or it was merged into one of our findings or made us withdraw one.
-     A row that records a wait, or has an empty 統合結果, stays. A 未解決の疑問
-     item is closed when its question is answered (`決着`), or when it records
-     what an earlier run did or found instead of asking anything. An
-     unanswered item (`未検証`, `未回答`, `一部決着`) stays.
-   - the 修正の試行 rows of this run's lookahead, one per candidate
-     (lookahead.md Step L4).
-   Leave out a section that would be empty, and the file when all are. A
-   `--fast` run writes no 修正の試行 row, so a later run without `--fast` on the
-   same head runs the lookahead on its fixable open findings (Step 2). Write
-   this file before item 4 removes anything from the cache file.
-4. The cache file (v2), with `Edit`: set `last_reviewed_head_sha`,
-   `last_reviewed_base_sha` (the new base of Step 2), `last_reviewed_at` and
-   the three `last_seen_*_id` values; on a run at full depth, escalated runs
-   included, also `last_full_review_head_sha` and `last_full_review_base_sha`; set
-   `design_docs` to the versions of Step 2b item 4. Remove the rows and items that
-   item 3 moved to history, update the remaining open rows, append the new open
-   findings with fresh ids and their severity, and add any new entries under
-   確定した設計判断, 他レビュアの指摘 and 未解決の疑問, except the rows and
-   items that item 3 already wrote to history. A brand-new cache is written
-   once with `Write`, already in v2. A candidate dropped as 根拠不足
-   (SKILL.md Step 4b) gets no row.
-5. Count after, the same way, and compare with item 1 (on a migration, count
-   the `.bak` copy as before). Each after-count must be greater than or equal
-   to its before-count. If any is lower, the write lost rows: restore them from
-   the history file, the `.bak` copy or the before-count's source before
-   continuing. The reviewers count includes the history files, so a moved
-   他レビュアの指摘 row leaves it unchanged. `--count` does not cover 未解決の疑問
-   items: also confirm that every item that item 4 removed is in this run's
-   history file.
-6. Statistics, on every run that reached SKILL.md Step 4: write
+1. Write `<work dir>/cache-write.json` with one `Write` call, or build it with
+   `jq` from the run's files: one JSON object, in the shape `repo_db.py --help`
+   gives (RUN_JSON), holding:
+   - `pr` (the number, as a string), `run_id`, and `meta`: `title`, `state`,
+     `base`, `head`, `last_reviewed_head_sha`, `last_reviewed_base_sha` (the new
+     base of Step 2), `last_reviewed_at`, the three `last_seen_*_id` values, and
+     `design_docs` with the versions of Step 2b item 4; on a run at full depth,
+     escalated runs included, also `last_full_review_head_sha` and
+     `last_full_review_base_sha`. A key left out keeps its value.
+   - `new_findings`: every candidate of this run that ended as a finding (`open`),
+     `withdrawn`, `out-of-scope` or `nits`, with the ids it has had since SKILL.md
+     Step 4b. A candidate dropped as 根拠不足 (SKILL.md Step 4b) gets no row.
+   - `changed_findings`: every earlier row this run changed, with its id and only
+     the changed columns: what Step 2c established, an unverified `nits` row that a
+     candidate matched (SKILL.md Step 6), a row posted in Step 8.
+   - `trials`: one per candidate of this run's lookahead (lookahead.md Step L4),
+     numbered from `next_trial`. A `--fast` run writes none, so a later run
+     without `--fast` on the same head runs the lookahead on its fixable open
+     findings (Step 2).
+   - `entries`: new decisions, and new questions, UNCONFIRMED candidates and
+     leads left 未確認 included; a `note` for each item of the workers' `structure`
+     lists (worker.md, The record), its `fact` followed by its `evidence`; and, by
+     id, every question this run closes, with `"closed": true` and the answer
+     added to its `text`. A question is closed when it is answered. An unanswered
+     or half-answered one stays open.
+   - `reviewers`: new rows, and by id every row whose `outcome` this run settled,
+     with `"closed": true`: the author addressed or answered the point, or it was
+     merged into one of our findings or made us withdraw one. A row that records a
+     wait stays open.
+2. `python3 -I <skill>/scripts/repo_db.py write <owner>__<repo> <work dir>/cache-write.json --units <work dir>/units.json; echo "exit=$?"`.
+   Exit 0 prints the row counts before and after. Exit 1 means that nothing was
+   written: correct every reason it prints, and run it again. When it says that an
+   id is taken, another run of this PR wrote in the meantime: run `load` again,
+   renumber this run's new ids from its `next_finding` in the file and in the
+   report, and drop what that run already recorded. Never leave a row out to make
+   the write pass.
+3. Statistics, on every run that reached SKILL.md Step 4: write
    `~/.claude/pr-context/_stats/<owner>__<repo>__<number>__<run id>.json` with
    one `Write` call:
 
@@ -482,17 +379,24 @@ destroyed the accumulated 既出の指摘 history.
     "findings": {"high": 0, "medium": 0, "low": 0},
     "nits": 0, "refuted": 0, "out_of_scope": 0, "suppressed": 0,
     "ungrounded": 0, "unconfirmed": 0,
-    "pairs": 0, "pairs_examined": 0, "followup_findings": 0,
+    "units": 0, "related_units": 0, "pairs": 0, "pairs_examined": 0,
+    "followup_findings": 0,
     "combined_raised": 0, "combined_findings": 0,
     "rechecked": {"resolved": 0, "remaining": 0, "unconfirmed": 0},
+    "other_pr_rows": 0, "other_pr_matches": 0, "aws_access": false,
     "lookahead_misses": 0, "source": "run"}
    ```
 
    `pairs` and `pairs_examined` are the two numbers of the report's 調べた範囲
-   line. `followup_findings` counts the findings that only the follow-up round
+   line, counted in elements; the records of 2026-12 up to the first one with
+   `units` counted them in files. `units` and `related_units` are `changed` and
+   `related` of the summary `structure.py` prints. `followup_findings` counts the findings that only the follow-up round
    raised (SKILL.md Step 4b), `combined_raised` and `combined_findings` the
    candidates of Step 5d and those that ended as findings, and `rechecked` the
-   states of Step 2c. They measure whether each of these steps earns its cost.
+   states of Step 2c. `other_pr_rows` is the number of lines of `other-prs.tsv`,
+   `other_pr_matches` the candidates with a non-empty `other_pr`, and
+   `aws_access` whether `access.aws` had an identity. They measure whether each
+   of these steps earns its cost.
 
    `depth`, `escalated` and `deferred` are the final values of `depth.json`;
    `deferred` is false when it has no such key. `lookahead` is `ran` when
