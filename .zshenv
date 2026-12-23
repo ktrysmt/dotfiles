@@ -67,5 +67,5 @@ export CLAUDE_CODE_USE_POWERSHELL_TOOL=0
 # CLAUDE_CODE_EFFORT_LEVEL outranks /effort, --effort and saved settings.
 # https://code.claude.com/docs/en/model-config#setting-your-model
 # https://code.claude.com/docs/en/model-config#adjust-effort-level
-export ANTHROPIC_MODEL=opus
-export CLAUDE_CODE_EFFORT_LEVEL=xhigh
+# export ANTHROPIC_MODEL=opus
+# export CLAUDE_CODE_EFFORT_LEVEL=xhigh
