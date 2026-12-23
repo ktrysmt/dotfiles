@@ -1,6 +1,6 @@
 #!/bin/bash
 # Claude Code statusline script
-# Line 1: time | turn clock (request time, elapsed) | cwd | model | cost | context%
+# Line 1: time | turn clock (request time, elapsed) | cwd | model effort | cost | context%
 # Line 2: usage limits -- 5h + 7d windows (subscription) or monthly credits (seat)
 
 input=$(cat)
@@ -58,6 +58,7 @@ progress_bar() {
 eval "$(echo "$input" | jq -r '
   "session_id=" + (.session_id // "" | @sh),
   "model_name=" + (.model.display_name // "Unknown" | @sh),
+  "effort_level=" + (.effort.level // "" | @sh),
   "used_pct=" + (.context_window.used_percentage // 0 | tostring),
   "cwd=" + (.cwd // "" | @sh),
   "lines_added=" + (.cost.total_lines_added // 0 | tostring),
@@ -387,7 +388,7 @@ model_color=""
 case "$model_name" in
   *[Ss]onnet*) model_color="$GREEN" ;;
 esac
-line1="${DIM}${timestamp}${RESET}${SEP}${turn_display:+${turn_display}${SEP}}${cwd_display:+${cwd_display}${SEP}}${model_color}${model_name}${model_color:+${RESET}}"
+line1="${DIM}${timestamp}${RESET}${SEP}${turn_display:+${turn_display}${SEP}}${cwd_display:+${cwd_display}${SEP}}${model_color}${model_name}${effort_level:+ ${effort_level}}${model_color:+${RESET}}"
 
 if [ -n "$cost_display" ]; then
   line1+="${SEP}${cost_display}"
