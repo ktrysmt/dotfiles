@@ -9,6 +9,8 @@ A window is named by its worker's ID or name, by :<number> or :<number>:<name> w
 number in the status line, or by its own name. The number is turned into a pane once per
 call and never stored: `renumber-windows on` shifts it when a window closes.
 
+A worker whose window the user closes is finished: sync() ends its record, without asking.
+
 The ledger (~/.local/state/servant/servant.db) keeps what tmux and Claude Code do
 not know: purpose, URL, next step, orders waiting to be sent, the last answer of every
 conversation that /clear ended, history. The current state is read from tmux, ps and Claude
@@ -149,11 +151,16 @@ def conversations_table(con):
         con.execute(f"ALTER TABLE orders ADD COLUMN {column}")
 
 
+def server_column(con):
+    # The tmux server that the worker's pane was last seen in, as server_of() names it.
+    con.execute("ALTER TABLE workers ADD COLUMN server TEXT")
+
+
 # PRAGMA user_version of a ledger is the number of these steps it has had. To change the
 # schema, append a step, and never edit one that a ledger may have had. A step only adds
 # tables, and columns that are nullable or have a default: every row stays, and a `watch`
 # still running the worker.py from before the change goes on working.
-MIGRATIONS = (first_tables, orders_table, conversations_table)
+MIGRATIONS = (first_tables, orders_table, conversations_table, server_column)
 
 
 class Died(SystemExit):
@@ -246,7 +253,7 @@ def close(con, wid, kind):
     left = waiting(con, wid)
     for o in left:
         drop(con, o)
-    return "".join(f"\nnever sent, dropped: {order_line(o)}" for o in left)
+    return "".join(f"\nnever sent, dropped: {order_line(dict(o, auto=0, held=''))}" for o in left)
 
 
 def width(s):
@@ -267,9 +274,14 @@ def check_name(name):
 def all_panes():
     fields = ("@servant-id", "pane_id", "session_name", "window_id", "window_index",
               "window_name", "pane_current_command", "pane_current_path", "pane_pid", "pane_tty",
-              "@servant-last")
+              "@servant-last", "pid", "start_time")
     out = tmux("list-panes", "-a", "-F", SEP.join("#{%s}" % f for f in fields))
     return [dict(zip(fields, line.split(SEP))) for line in out.splitlines()]
+
+
+def server_of(pane):
+    """The tmux server of the pane: another one after a restart, even when its process ID comes again."""
+    return f"{pane['pid']} {pane['start_time']}"
 
 
 def worker_id(pane):
@@ -374,7 +386,8 @@ def last_command(pane):
 
 
 def find(con, key):
-    """An open worker by ID (w12), by name or by window number (:6, :6:name)."""
+    """A worker by ID (w12), by name or by window number (:6, :6:name). When no open worker
+    has the name, it is the one that finished last: nobody is told when a window is closed."""
     if key.startswith("%") or NUMBERED.fullmatch(key):
         pane = resolve_window(key)
         if worker_id(pane) is None:
@@ -384,7 +397,8 @@ def find(con, key):
     if m:
         rows = con.execute("SELECT * FROM workers WHERE id = ?", (int(m.group(1)),)).fetchall()
     else:
-        rows = con.execute("SELECT * FROM workers WHERE name = ? AND finished_at IS NULL", (key,)).fetchall()
+        rows = (con.execute("SELECT * FROM workers WHERE name = ? AND finished_at IS NULL", (key,)).fetchall()
+                or con.execute("SELECT * FROM workers WHERE name = ? ORDER BY finished_at DESC, id DESC LIMIT 1", (key,)).fetchall())
     if not rows:
         die(f"no such worker: {key}", 3)
     if len(rows) > 1:
@@ -394,8 +408,7 @@ def find(con, key):
 
 def aim(con, key):
     """The pane of the worker or, when no worker has this name, of any window."""
-    panes = worker_panes()
-    sync_names(con, panes)
+    panes = sync(con)
     if not re.fullmatch(r"w\d+", key) and not con.execute(
             "SELECT 1 FROM workers WHERE name = ? AND finished_at IS NULL", (key,)).fetchone():
         return resolve_window(key)
@@ -405,13 +418,35 @@ def aim(con, key):
     return panes[wid]
 
 
-def sync_names(con, panes):
-    """The user may rename a worker's window; the ledger follows."""
-    for r in con.execute("SELECT id, name FROM workers WHERE finished_at IS NULL").fetchall():
+def sync(con):
+    """Bring the ledger up to date with the windows, and return worker_panes().
+
+    The user may rename a worker's window: the ledger follows. They may close it: that ends
+    the record, and only orders that are dropped with it are news for `watch`. A window that
+    is gone together with its tmux server was not closed. Its record stays open, in the state
+    "no window", since tmux-resurrect may bring the window back.
+    """
+    every = all_panes()
+    panes, server = worker_panes(every), server_of(every[0]) if every else None
+    # tmux-resurrect also brings back a window that was closed after its last save. A window
+    # given to the user stays theirs.
+    for r in con.execute("SELECT id FROM workers WHERE finished_at IS NOT NULL AND id NOT IN "
+                         "(SELECT worker_id FROM events WHERE kind = 'released')").fetchall():
+        if r["id"] in panes:
+            con.execute("UPDATE workers SET finished_at = NULL, seen = NULL WHERE id = ?", (r["id"],))
+            log(con, r["id"], "window-back")
+    for r in con.execute("SELECT id, name, server FROM workers WHERE finished_at IS NULL").fetchall():
         pane = panes.get(r["id"])
-        if pane and pane["window_name"] != r["name"]:
+        if not pane:
+            if server and server == r["server"] and (left := close(con, r["id"], "window-closed")):
+                notify(con, r["id"], f"the window was closed, and the record is finished{left}")
+            continue
+        if server != r["server"]:
+            con.execute("UPDATE workers SET server = ? WHERE id = ?", (server, r["id"]))
+        if pane["window_name"] != r["name"]:
             con.execute("UPDATE workers SET name = ? WHERE id = ?", (pane["window_name"], r["id"]))
             log(con, r["id"], "renamed-by-user", f"{r['name']} -> {pane['window_name']}")
+    return panes
 
 
 def refuse_taken(name):
@@ -421,12 +456,13 @@ def refuse_taken(name):
             die(f"window {index} is already named {name}", 4)
 
 
-def mark(pane, wid):
+def mark(con, pane, wid):
     # @servant-window is for the status line only. The mark that decides ownership is a
     # pane option: a window option would also match panes the user splits off.
     tmux("set-option", "-p", "-t", pane, "@servant-id", f"w{wid}", ";",
          "set-option", "-w", "-t", pane, "@servant-window", "1", ";",
          "set-option", "-w", "-t", pane, "@manual-rename", "1")
+    con.execute("UPDATE workers SET server = ? WHERE id = ?", (server_of(pane_of(pane)), wid))
 
 
 def insert(con, name, directory, origin, purpose, url="", next_step=""):
@@ -440,7 +476,7 @@ def insert(con, name, directory, origin, purpose, url="", next_step=""):
 def adopt(con, pane, *about):
     # The user's window keeps its name; `set --name` renames it on request.
     wid = insert(con, pane["window_name"], pane["pane_current_path"], "user", *about)
-    mark(pane["pane_id"], wid)
+    mark(con, pane["pane_id"], wid)
     pane["@servant-id"] = f"w{wid}"
     return wid
 
@@ -905,7 +941,7 @@ def send(pane, text, to, purpose=None, changes=None, order=None, step=None, **ho
     # One transaction from the checks to Enter, so that two sends never interleave.
     with ledger() as con:
         window = pane_of(pane)
-        sync_names(con, worker_panes())
+        sync(con)
         wid = worker_id(window)
         r = con.execute("SELECT * FROM workers WHERE id = ? AND finished_at IS NULL", (wid,)).fetchone()
         if wid is not None and not r:
@@ -1109,14 +1145,16 @@ def hold(wid, why, held):
 def look(con, a, pending):
     """One round of `watch`: the lines to report. pending holds the changes seen only once."""
     reports = []
-    panes, procs = worker_panes(), processes()
-    sync_names(con, panes)
+    panes, procs = sync(con), processes()
+    # Of finished workers too: the window may be closed before the notice is told.
+    for n in con.execute("SELECT n.*, w.name FROM notices n JOIN workers w ON w.id = n.worker_id "
+                         "WHERE n.told_at IS NULL ORDER BY n.worker_id, n.id").fetchall():
+        con.execute("UPDATE notices SET told_at = ? WHERE id = ?", (now(), n["id"]))
+        log(con, n["worker_id"], "noticed", n["body"])
+        pane = panes.get(n["worker_id"])
+        reports.append(f"{label(pane) if pane else n['name']}: {n['body']}")
     for r in con.execute("SELECT * FROM workers WHERE finished_at IS NULL ORDER BY id").fetchall():
         wid, seen, pane = r["id"], r["seen"], panes.get(r["id"])
-        for n in con.execute("SELECT * FROM notices WHERE worker_id = ? AND told_at IS NULL ORDER BY id", (wid,)).fetchall():
-            con.execute("UPDATE notices SET told_at = ? WHERE id = ?", (now(), n["id"]))
-            log(con, wid, "noticed", n["body"])
-            reports.append(f"{label(pane) if pane else r['name']}: {n['body']}")
         queue = waiting(con, wid)
         order = queue[0] if queue else None
         state = state_of(pane, procs)
@@ -1209,7 +1247,7 @@ def cmd_new(a):
 def create(name, directory, *about, resume=None):
     """A new worker window at a zsh prompt; `resume` is the claude session it is to continue."""
     with ledger() as con:
-        sync_names(con, worker_panes())
+        sync(con)
         refuse_taken(name)
         wid = insert(con, name, directory, "servant", *about)
         con.execute("UPDATE workers SET claude_session = ?, claude_dir = ? WHERE id = ?", (resume, resume and directory, wid))
@@ -1217,7 +1255,7 @@ def create(name, directory, *about, resume=None):
         pane = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={TMUX_SESSION}:",
                     "-c", directory, "-n", name)
         try:
-            mark(pane, wid)
+            mark(con, pane, wid)
             # In case the new shell renamed the window before @manual-rename was set.
             tmux("rename-window", "-t", pane, "--", name)
         except SystemExit:
@@ -1269,9 +1307,9 @@ def cmd_answer(a):
         elif not a.worker:
             die("name a worker, or give --stored <n>", 2)
         else:
-            sync_names(con, worker_panes())
+            panes = sync(con)
             r = find(con, a.worker)
-            if pane := worker_panes().get(r["id"]):
+            if pane := panes.get(r["id"]):
                 note_session(con, r["id"], pane, processes())
                 r = con.execute("SELECT * FROM workers WHERE id = ?", (r["id"],)).fetchone()
             rows = con.execute("SELECT * FROM conversations WHERE worker_id = ? ORDER BY saved_at DESC, id DESC",
@@ -1287,7 +1325,8 @@ def cmd_answer(a):
     if c:
         where, asked, answer = f"stored {c['id']}, {c['saved_at'][:16]}", c["asked"], c["answer"]
     elif r["claude_session"] and (found := last_answer(r["claude_session"], whole=bool(rows))):
-        where, asked, answer = "the conversation of now", found[1], found[2]
+        where = f"the last conversation, finished {r['finished_at'][:16]}" if r["finished_at"] else "the conversation of now"
+        asked, answer = found[1:]
     elif rows:
         where, asked, answer = f"stored {rows[0]['id']}, {rows[0]['saved_at'][:16]}", rows[0]["asked"], rows[0]["answer"]
     else:
@@ -1347,7 +1386,7 @@ def resolve_window(key):
 
 def cmd_adopt(a):
     with ledger() as con:
-        sync_names(con, worker_panes())
+        sync(con)
         pane = resolve_window(a.window)
         if pane["@servant-id"]:
             die(f"{label(pane)} is managed already", 1)
@@ -1394,8 +1433,7 @@ def cmd_queue(a):
         die("--clear needs --to claude", 2)
     text = read_text(a.to)
     with ledger() as con:
-        panes = worker_panes()
-        sync_names(con, panes)
+        panes = sync(con)
         r = find(con, a.worker)
         if r["finished_at"]:
             die(f"w{r['id']} is finished", 1)
@@ -1452,7 +1490,7 @@ def order_next(args):
     check_text("claude", text)
     about = {"purpose": " ".join(text.split())[:60], "next": ""}
     with ledger() as con:
-        sync_names(con, worker_panes())
+        sync(con)
         window = resolve_window(f":{m[1]}" + (f":{m[2]}" if m[2] else ""))
         state, wid = state_of(window, processes()), worker_id(window)
         if wid is None:
@@ -1491,9 +1529,10 @@ def cmd_drop(a):
 
 def cmd_release(a):
     with ledger() as con:
-        panes = worker_panes()
-        sync_names(con, panes)
+        panes = sync(con)
         r = find(con, a.worker)
+        if r["finished_at"]:
+            die(f"w{r['id']} is finished", 1)
         pane = panes.get(r["id"])
         if not pane:
             die(f"w{r['id']} has no window; use finish", 1)
@@ -1506,8 +1545,7 @@ def cmd_release(a):
 
 
 def snapshot(con, include_finished):
-    panes, procs = worker_panes(), processes()
-    sync_names(con, panes)
+    panes, procs = sync(con), processes()
     where = "" if include_finished else "WHERE finished_at IS NULL"
     for wid, pane in panes.items():
         note_session(con, wid, pane, procs)
@@ -1546,7 +1584,7 @@ def cmd_list(a):
 
 def cmd_show(a):
     with ledger() as con:
-        sync_names(con, worker_panes())
+        sync(con)
         wid = find(con, a.worker)["id"]
         w = next(x for x in snapshot(con, True) if x["id"] == f"w{wid}")
         events = con.execute("SELECT at, kind, body FROM events WHERE worker_id = ? ORDER BY id DESC LIMIT 20",
@@ -1566,8 +1604,7 @@ def cmd_set(a):
     if not changes:
         die("nothing to set", 2)
     with ledger() as con:
-        panes = worker_panes()
-        sync_names(con, panes)
+        panes = sync(con)
         r = find(con, a.worker)
         if r["finished_at"]:
             die(f"w{r['id']} is finished", 1)
@@ -1679,7 +1716,7 @@ def main():
         s.add_argument(f"--{k}")
     s.add_argument("--report", action=argparse.BooleanOptionalAction, help="the user reads the result in the window")
     s.set_defaults(f=cmd_set)
-    s = sub.add_parser("finish", help="close the record of a worker whose window is gone")
+    s = sub.add_parser("finish", help="close the record of a worker whose window went with its tmux server")
     s.add_argument("worker")
     s.set_defaults(f=cmd_finish)
     a = p.parse_args()

@@ -51,7 +51,7 @@ number in the tmux status line. `<window>` can also be a window of the user's.
 | `W watch` | Wait until a worker needs attention. See "Watching" |
 | `W release <worker>` | Give the window back to the user. It stays open with everything in it running. Prints the waiting orders, which are dropped |
 | `W set <worker> [--purpose] [--url] [--next] [--name] [--report\|--no-report]` | Update the record; `--name` also renames the window |
-| `W finish <worker>` | Close the record of a worker whose window the user has closed. Prints the waiting orders, which are dropped |
+| `W finish <worker>` | Close the record of a worker in state `no window`. Prints the waiting orders, which are dropped. Not needed after the user closes a window: see "Closed windows" |
 
 Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window or
 waiting order, 4 name in use or ambiguous. On 4, show the user the windows that matched and ask
@@ -276,7 +276,8 @@ When it wakes you:
 | `claude has not finished starting` | Read the screen. A dialog there is for the user to answer |
 | `the command ended with status <n>` | Read the screen and report |
 | `claude has been busy for 15 minutes` | Read the screen and judge whether it is stuck. Say so only if it is |
-| `no window` | Ask whether to recreate it or finish it |
+| `the window was closed, and the record is finished`, with `never sent, dropped: ...` | Tell the user which orders never went out. Give one to another worker only when they ask for it |
+| `no window` | tmux was restarted, and this window has not come back. Ask whether to recreate it or finish it |
 
 The 40 lines of `W read` are enough for a report to the user. Ask for more with `--lines`
 only when the answer itself is cut off. Do not investigate what you read there: that is
@@ -284,6 +285,16 @@ work for a worker, when the user asks for it.
 
 A worker the user is typing into is not reported, even when an order waits for it. Never poll with `sleep` or repeated
 `W list` calls.
+
+## Closed windows
+
+When the user closes a worker's window, `W` finishes the record by itself and drops the orders
+that wait. That is the user's decision: never ask whether to finish it or to recreate it, and do
+not mention it unasked. `W watch` prints a line only when orders were dropped.
+
+A worker that is missing from `W list` was closed this way, or released. `W list --all` still has it, with
+purpose and next, and `W show` and `W answer` still take its name, unless an open worker has the
+same one: then use the ID.
 
 ## Restarting claude in a worker
 
@@ -331,8 +342,8 @@ number alone.
 ## On start, and after /clear
 
 Run `W list` and report, in Japanese: the workers that need the user, then the rest. A
-worker in state `no window` lost its window: ask whether to recreate it or finish it. For an
-order that waits for an idle worker, go on as in "Orders for later".
+worker in state `no window` lost its window when tmux was restarted: ask whether to recreate it
+or finish it. For an order that waits for an idle worker, go on as in "Orders for later".
 
 ## While working
 
