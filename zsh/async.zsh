@@ -704,8 +704,7 @@ add-zsh-hook precmd _servant_precmd
 # ------
 # servant: the Claude Code session I talk to, which owns the tmux windows it creates
 # (claude/skills/servant). Runs in the current pane; a second call jumps to the
-# session that is already running. Only this session runs on Sonnet: --model does not
-# reach the claude in the other windows.
+# session that is already running.
 # servant [list [--all]]
 # ------
 function servant() {
@@ -727,7 +726,7 @@ function servant() {
       done
       mkdir -p -- "$dir" || return 1
       tmux set-option -w -t "$TMUX_PANE" @manual-rename 1 \; rename-window -t "$TMUX_PANE" SERVANT
-      ( builtin cd -q -- "$dir" && claude --model sonnet --name servant --settings "$skill/settings.json" "/servant" )
+      ( builtin cd -q -- "$dir" && claude --name servant --settings "$skill/settings.json" "/servant" )
       ;;
     list)
       "$skill/worker.py" "$@"

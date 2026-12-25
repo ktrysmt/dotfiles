@@ -94,7 +94,9 @@ flowchart TB
 
 ### 使うモデル
 
-Sonnet で動かすのは servant だけです。`servant` 関数が、`claude` に `--model sonnet` を渡します。`--model` は、起動したセッションだけに効きます。ワーカーと手動の window の `claude` は、既定のモデルで動きます。環境変数 `ANTHROPIC_MODEL` があっても、`--model` が優先されます。根拠は <https://code.claude.com/docs/en/model-config> です。
+servant の `claude` は、ワーカーや手動の window の `claude` と同じく、既定のモデルの Opus で動きます。`servant` 関数は、`claude` に `--model` を渡しません。環境変数 `ANTHROPIC_MODEL` か、設定ファイルの `model` を指定すると、指定したモデルがアカウントの既定値より優先されます。根拠は <https://code.claude.com/docs/en/model-config> です。
+
+「確かめたこと」にある Sonnet の記録は、servant を `--model sonnet` で起動して試した結果です。
 
 ## ワーカーの置き場所
 
@@ -439,7 +441,7 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 - `-d 12h` で作った aws-vault の session を、`-d` のない alias が使い回すかどうか
 - 実際に 40% を超えた Opus の会話での `/handoff` と `/clear`。試験は Haiku と低いしきい値で行いました。
 - aws-vault の中の zsh だけが動いているワーカーへの `/servant:next`
-- push のように許可が必要な依頼を登録する前に、Sonnet で動かした servant が許可を取るかどうか
+- push のように許可が必要な依頼を登録する前に、servant が許可を取るかどうか
 
 ## 決まっていないこと
 
