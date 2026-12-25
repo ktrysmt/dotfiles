@@ -1,5 +1,6 @@
 #!/bin/sh
-# Carry the @manual-rename window flag across a tmux-resurrect save and restore.
+# Carry the @manual-rename window flag and the @servant-id pane mark
+# (claude/skills/servant/worker.py) across a tmux-resurrect save and restore.
 # tmux-resurrect saves window names but no user options, so without this the zsh
 # hook _tmux_auto_rename (zsh/async.zsh) overwrites restored names with $PWD.
 #
@@ -14,6 +15,8 @@ case "$1" in
     # tmux-resurrect ignores line types it does not know.
     tmux list-windows -a -f '#{==:#{@manual-rename},1}' \
       -F "manual_rename${tab}#{session_name}${tab}#{window_index}${tab}:#{window_name}" >>"$file"
+    tmux list-panes -a -f '#{@servant-id}' \
+      -F "servant_worker${tab}#{pid}${tab}#{session_name}${tab}#{window_index}.#{pane_index}${tab}#{@servant-id}${tab}:#{pane_current_path}" >>"$file"
     ;;
   restore)
     grep "^manual_rename${tab}" "$file" | while IFS="$tab" read -r _ session index name; do
@@ -22,6 +25,16 @@ case "$1" in
       # restored window may have renamed it.
       tmux set-option -w -t "$target" @manual-rename 1 &&
         tmux rename-window -t "$target" -- "${name#:}"
+    done
+    # The mark lets the servant type into the pane, so set it only on a pane that must be
+    # the saved one: in a new tmux server (in the old one the live panes still have their
+    # marks and the indexes have moved), in the same directory, with the ID not in use.
+    grep "^servant_worker${tab}" "$file" | while IFS="$tab" read -r _ pid session index id dir; do
+      target="=${session}:${index}"
+      [ "$(tmux display-message -p '#{pid}')" != "$pid" ] || continue
+      [ "$(tmux display-message -p -t "$target" '#{pane_current_path}' 2>/dev/null)" = "${dir#:}" ] || continue
+      ! tmux list-panes -a -F '#{@servant-id}' | grep -qx "$id" || continue
+      tmux set-option -p -t "$target" @servant-id "$id" \; set-option -w -t "$target" @servant-window 1
     done
     ;;
   *)

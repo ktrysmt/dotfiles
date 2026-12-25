@@ -184,9 +184,28 @@ def read_session(session):
     return runs, refs, report
 
 
+def run_target(run, number, refs):
+    """(owner, repo, number) of a run directory, or None.
+
+    The run's own files say it. The session text is the last resort: a command
+    that keeps the repository in a shell variable never spells it out.
+    """
+    m = PR_URL.search(str((load_json(os.path.join(run, "pr.json")) or {}).get("url")))
+    if m and m[3] == number:
+        return m.groups()
+    # The run directory may be gone; its statistics outlive it.
+    tail = f"__{number}__{os.path.basename(run)}.json"
+    slugs = {os.path.basename(p)[:-len(tail)] for p in glob.glob(os.path.join(CONTEXT, "_stats", f"*{tail}"))}
+    if len(slugs) == 1:
+        return (*slugs.pop().split("__", 1), number)
+    return next((r for r in reversed(refs) if r[2] == number), None)
+
+
 def resolve(pr_arg, session):
     """(owner, repo, number, run directory or None, report or None)"""
     runs, refs, report = read_session(session) if session else ([], [], None)
+    known = {run: run_target(run, number, refs) for run, number in dict.fromkeys(runs)}
+    runs = [(run, known[run]) for run, _ in runs if known[run]]
     target = None
     if pr_arg:
         m = PR_URL.search(pr_arg)
@@ -194,22 +213,18 @@ def resolve(pr_arg, session):
             target = m.groups()
         elif re.fullmatch(r"#?\d+", pr_arg):
             number = pr_arg.lstrip("#")
-            target = next((r for r in reversed(refs) if r[2] == number), None)
+            target = next((t for t in [*(t for _, t in reversed(runs)), *reversed(refs)] if t[2] == number), None)
             if not target:
                 slug = json.loads(gh("repos/{owner}/{repo}"))["full_name"]
                 target = (*slug.split("/"), number)
         else:
             raise Fail(f"not a PR URL or number: {pr_arg}")
     else:
-        # The last run whose PR has a cache reference in the same session.
-        for _, number in reversed(runs):
-            target = next((r for r in reversed(refs) if r[2] == number), None)
-            if target:
-                break
-        if not target:
+        if not runs:
             raise Fail("no change-review run in this session: pass the PR URL")
+        target = runs[-1][1]
     owner, repo, number = target
-    in_session = [d for d, n in runs if n == number and (owner, repo, number) in refs]
+    in_session = [d for d, t in runs if t == (owner, repo, number)]
     run = next((d for d in reversed(in_session) if os.path.isdir(d)), None)
     if not run:
         stats = sorted(glob.glob(os.path.join(CONTEXT, "_stats", f"{owner}__{repo}__{number}__*.json")))

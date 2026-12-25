@@ -682,61 +682,57 @@ mise() {
 }
 
 # ------
-# servant: a pass over my Jira issues every 20 minutes in a Claude Code background
-# session (claude/skills/servant). The session re-runs /servant by itself.
-# It runs in dontAsk mode, not the bypassPermissions default of my settings, and
-# its settings.json hooks in guard.py, which blocks every tool call a pass does
-# not need: the session reads text other people wrote, with my credentials.
-# stop (and restart) also ends servant.py commands left running in the background.
-# servant [start|restart|status|open|stop]
+# Record the last command of a worker pane for claude/skills/servant/worker.py:
+# @servant-last = "<start time> <command without whitespace> <exit status>".
+# Costs one tmux call per command in the other panes.
+# ------
+zmodload zsh/datetime
+typeset -g _servant_cmd=
+function _servant_preexec() {
+  _servant_cmd="$EPOCHSECONDS ${${1//[[:space:]]/}[1,500]}"
+}
+function _servant_precmd() {
+  local ret=$? cmd="$_servant_cmd"
+  [[ -n "$cmd" && -n "$TMUX_PANE" ]] || return
+  _servant_cmd=
+  [[ -n "$(tmux show-options -pqv -t "$TMUX_PANE" @servant-id 2>/dev/null)" ]] || return
+  tmux set-option -p -t "$TMUX_PANE" @servant-last "$cmd $ret"
+}
+add-zsh-hook preexec _servant_preexec
+add-zsh-hook precmd _servant_precmd
+
+# ------
+# servant: the Claude Code session I talk to, which owns the tmux windows it creates
+# (claude/skills/servant). Runs in the current pane; a second call jumps to the
+# session that is already running.
+# servant [list [--all]]
 # ------
 function servant() {
   emulate -L zsh
   local dir="$HOME/.local/state/servant"
-  local settings="$HOME/.claude/skills/servant/settings.json"
-  local live id
-  # A stopped session can stay listed as "working"; only a live one has a pid.
-  live=$(claude agents --json 2>/dev/null \
-    | jq -r '.[] | select(.kind == "background" and .name == "servant" and .pid != null and .state != "stopped" and .state != "failed") | .id')
+  local skill="$HOME/.claude/skills/servant"
   case "${1:-start}" in
     start)
-      if [[ -n "$live" ]]; then
-        print -r -- "servant: already running (${(j: :)${(f)live}}). Use 'servant restart' to start over."
-        return 0
-      fi
+      [[ -n "$TMUX" && -n "$TMUX_PANE" ]] || { print -r -- "servant: run it inside tmux" >&2; return 1; }
+      # The session files are the only place that maps a session to its tmux pane.
+      local pid pane f
+      for f in "$HOME"/.claude/sessions/*.json(N); do
+        jq -r 'select(.kind == "interactive" and .name == "servant" and .tmux != null) | "\(.pid) \(.tmux | split(".") | last)"' "$f" 2>/dev/null
+      done | while read -r pid pane; do
+        kill -0 "$pid" 2>/dev/null || continue
+        print -r -- "servant: already running in $pane"
+        tmux switch-client -t "$pane"
+        return
+      done
       mkdir -p -- "$dir" || return 1
-      ( builtin cd -q -- "$dir" && claude --bg --name servant --model sonnet --effort low \
-          --permission-mode dontAsk --settings "$settings" "/servant" )
+      tmux set-option -w -t "$TMUX_PANE" @manual-rename 1 \; rename-window -t "$TMUX_PANE" servant
+      ( builtin cd -q -- "$dir" && claude --name servant --settings "$skill/settings.json" "/servant" )
       ;;
-    restart)
-      servant stop
-      servant start
-      ;;
-    status)
-      claude agents --json --all 2>/dev/null \
-        | jq -r '.[] | select(.kind == "background" and .name == "servant") | [.id, .state, (.status // "-")] | @tsv'
-      [[ -f "$dir/lock.json" ]] && jq -r '"last pass: \(.state) since \(.since)"' "$dir/lock.json"
-      # Written by the session's StopFailure hook (servant.py halted); the next pass clears it.
-      [[ -f "$dir/halt.json" ]] && jq -r 'select(.active) | "halted: \(.error) since \(.since)"
-        + (if .resets_at != "" then ", limit resets \(.resets_at)" else "" end)
-        + ", resumes on the next scheduled pass"
-        + (if .message != "" then "\n  \(.message)" else "" end)' "$dir/halt.json"
-      [[ -f "$dir/canvas.html" ]] && print -r -- "canvas: $dir/canvas.html"
-      ;;
-    open)
-      [[ -f "$dir/canvas.html" ]] || { print -r -- "servant: no canvas yet: $dir/canvas.html" >&2; return 1; }
-      open "$dir/canvas.html"
-      ;;
-    stop)
-      if [[ -n "$live" ]]; then
-        for id in ${(f)live}; do claude stop "$id"; done
-      else
-        print -r -- "servant: not running"
-      fi
-      "$HOME/.claude/skills/servant/servant.py" drain
+    list)
+      "$skill/worker.py" "$@"
       ;;
     *)
-      print -r -- "usage: servant [start|restart|status|open|stop]" >&2
+      print -r -- "usage: servant [list [--all]]" >&2
       return 1
       ;;
   esac
