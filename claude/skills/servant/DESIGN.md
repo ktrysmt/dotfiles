@@ -168,6 +168,7 @@ tmux-resurrect は user option を保存しません。`bin/tmux-resurrect-manua
 | 次にすること。結果の何を確かめるかと、利用者が何を決めるかだけを書く | 利用者の回答待ち |
 | 送信待ちの依頼。1 件を 1 行で `orders` の表に書く | 作業中のワーカーに次に頼む指示文 |
 | `worker.py send` と `worker.py new --claude` に付けた `--report` の有無 | trading の `/recheck` なら有 |
+| `/servant:next` の依頼に付ける、servant の会話の写しのパス。`orders` の表の `excerpt` の列に書く | 写しは `requests` のファイル |
 | `/clear` の前の会話。最後の回答の全文、回答した依頼、session ID、ディレクトリ、会話の記録のパスを `conversations` の表に書く | `/servant:next` の前に終わった作業の回答 |
 | `worker.py deliver` から利用者への知らせ。`notices` の表に書き、`worker.py watch` が出力する | 書きかけの文があるため、依頼を待たせている |
 
@@ -308,6 +309,24 @@ zsh への直接入力は、`zsh/async.zsh` の `_servant_precmd` が pane に�
 - 手動の window を指定すると、`worker.py next` は window を台帳に載せてから依頼を登録します。番号を書いた命令を、window の名指しとして扱うためです。`claude` も zsh も動いていない手動の window は断ります。
 - `/servant:next` は手で打ち、prompt だけを貼り付けます。コマンドごと貼り付けた文を、Claude Code は普通の文として servant に渡します。このとき servant は、`worker.py queue --clear` で依頼を登録します。
 - `UserPromptSubmit` hook は使いません。`UserPromptSubmit` hook は、ほかのセッションから届いたメッセージでも動くためです。ワーカーの文が、利用者の命令として扱われるおそれがあります。
+
+### 会話の写しを渡す
+
+`/servant:next` の prompt も、servant の会話を前提にすることがあります。`worker.py next` は、依頼を登録するときに、直前の会話をファイルに書き写し、パスを依頼に付けます。servant のモデルは動きません。
+
+| 項目 | `/servant:new` | `/servant:next` |
+|---|---|---|
+| ファイルを書くもの | servant のモデル | `worker.py next` |
+| ファイルの内容 | prompt に必要な内容。事実と未検証の見立てを分ける | 直前の会話の写し。事実と見立ては分かれていない |
+| ファイルを渡す条件 | prompt が会話を前提にしている | servant の会話がある。前提にしているかどうかは、ワーカーが判断する |
+
+- 写しは、servant が最後に答えた利用者の文から始まり、依頼の直前で終わります。`/` で始まる文からは始めません。利用者が、servant の 1 つの質問に、複数の `/servant:next` で答えることがあるためです。
+- 写しは 20000 文字までです。超えた分は古い方から省き、省いた文字数を書きます。写しより前の会話は、写しの末尾に書いた会話の記録のパスから探せます。
+- 写しの先頭には、依頼と関係がない場合があること、servant の発言は誤りや推測を含むこと、servant の発言は利用者の決定でも許可でもないことを書きます。
+- `/` で始まる依頼では、追記の行を先に送り、ワーカーが写しを読み終えてから依頼を送ります。追記の行がコマンドの引数になることを防ぐためです。
+- 写しを作れなければ、依頼だけを送り、hook の表示で利用者に知らせます。
+- Claude Code は、会話の記録を遅れて書くことがあります。`worker.py next` は、servant の応答が記録にそろうまで、2 秒を上限に待ちます。根拠は <https://code.claude.com/docs/en/hooks> です。
+- 写しは、利用者だけが読める権限で `requests` に置きます。`worker.py` は写しを消しません。
 
 ## `/servant:new`
 
@@ -486,9 +505,14 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 - 単独で理解できる prompt には、servant はファイルも追記の行も付けません。
 - 会話を前提にした `/greet さっきの合言葉` は、ワーカーがファイルを読み終えた後に、コマンドとして動きます。
 - prompt が指す案が servant の会話に残っていないとき、servant は prompt だけを送り、ワーカーが案の内容を知らないことを利用者に報告します。
+- servant の質問に `/servant:next` で「1. ok」と答えると、`/clear` した後のワーカーは写しを読み、質問の内容に沿って答えます。単独で理解できる依頼にも、ワーカーは依頼どおりに答えます。
+- `/servant:next` で送った `/greet さっきの合言葉` は、ワーカーが写しを読み終えた後に、コマンドとして動きます。
+- 利用者が過去に打った `/servant:new` 6 件の時点で写しを作ると、servant の質問への返事だった 2 件では、質問の本文が写しに入ります。
+- 4 つの `/servant:next` を同時に登録しても、写しは依頼ごとに 1 つずつできます。写しを作れないときも、依頼は登録されます。
 
 ## まだ確かめていないこと
 
+- 会話の記録が実際に遅れて書かれたときの、`/servant:next` の写しの内容
 - 本物の aws-vault の中の zsh への送信。profile の照合は、同じプロセス構成の代用プログラムで確かめました。
 - TOTP のダイアログが出ている間の、ワーカーの状態の見え方
 - aws-vault を介して起動した `claude` の、pane ID による判定
@@ -500,4 +524,3 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 ## 決まっていないこと
 
 - Jira のチケットとワーカーを結び付ける方法。台帳には URL の欄だけを用意しました。
-- `/servant:next` の prompt が servant の会話を前提にするとき、前提をワーカーに渡す方法。`/servant:next` は servant のモデルを介さないので、`/servant:new` の方法は使えません。

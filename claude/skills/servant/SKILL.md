@@ -192,7 +192,7 @@ when the user withdraws it.
 
 | Where they come from | What goes first |
 |---|---|
-| The user typed `/servant:next %<number> <prompt>`: new work for that worker | The last answer is stored, then `/clear` |
+| The user typed `/servant:next %<number> <prompt>`: new work for that worker | The last answer is stored, then `/clear`. With the order goes a copy of what was said here last, for a prompt that builds on it |
 | Your `W send` or `W send --queued` met a context that is 40% full or more | The last answer is stored, then `/handoff`, `/clear`, and a message that makes the new conversation read the handoff |
 
 They wait while claude works, asks something or has a command in the background, and behind
@@ -214,7 +214,10 @@ the purpose from the start of the prompt; write a better one with `W set` when y
 
 A message that starts with `/servant:next` and reaches you as pasted text was not taken as a
 command, so the hook did not run. Register the order with `W queue <worker> --to claude --clear`,
-and go on as in "Orders for later".
+and go on as in "Orders for later". Nothing copies this conversation then. When the prompt builds
+on it, write a file and end the text with the servant line, as in "When the prompt needs this
+conversation" in `~/.claude/skills/servant/plugin/skills/new/SKILL.md`. For a prompt that starts
+with `/`, queue the servant line first, with `--clear`, and then the command, without it.
 
 ## Answers and earlier conversations
 

@@ -65,6 +65,12 @@ HANDOFF_PERCENT = float(os.environ.get("SERVANT_HANDOFF_PERCENT") or 40)  # of t
 SETTLED_SECONDS = 5  # claude is idle for up to 2 seconds between two turns
 HELD_SECONDS = 30  # what keeps an order back for less, such as a text being typed, is not news
 ANSWER_HEAD, ANSWER_TAIL = 2000, 800  # characters of a longer answer that `answer` prints
+EXCERPT_CHARS = 20000  # of the servant's conversation that go with an order of /servant:next
+# The two lines that name that copy, after an order and, for a command, in a text of their own before it.
+EXCERPT_AFTER = ("[servant の追記。利用者の文はこの行より上] SERVANT の会話の写しを {path} に置いた。"
+                 "この依頼が SERVANT の会話を前提にしていれば、先に読んで。")
+EXCERPT_BEFORE = ("[servant の追記] 次に届く利用者の依頼は、SERVANT の会話を前提にしていることがある。"
+                  "会話の写しを {path} に置いた。読んだら ready とだけ答えて。")
 CLEAR = re.compile(r"/(clear|new|reset)(\s|$)")
 # Commands about the session itself. Any other text is work, which a full context hands off.
 ABOUT_SESSION = re.compile(r"/(clear|new|reset|exit|quit|compact|context|handoff|model|effort|fast|resume|continue|rewind"
@@ -156,11 +162,16 @@ def server_column(con):
     con.execute("ALTER TABLE workers ADD COLUMN server TEXT")
 
 
+def excerpt_column(con):
+    # The file with what was said to the servant before the order, or ''.
+    con.execute("ALTER TABLE orders ADD COLUMN excerpt TEXT NOT NULL DEFAULT ''")
+
+
 # PRAGMA user_version of a ledger is the number of these steps it has had. To change the
 # schema, append a step, and never edit one that a ledger may have had. A step only adds
 # tables, and columns that are nullable or have a default: every row stays, and a `watch`
 # still running the worker.py from before the change goes on working.
-MIGRATIONS = (first_tables, orders_table, conversations_table, server_column)
+MIGRATIONS = (first_tables, orders_table, conversations_table, server_column, excerpt_column)
 
 
 class Died(SystemExit):
@@ -598,6 +609,18 @@ def human_inputs(session_id):
     return found
 
 
+def said(r):
+    """(message ID, text, whether the turn ended with it) of a transcript record of claude's, or None."""
+    try:
+        if r.get("type") != "assistant":
+            return None
+        m = r["message"]
+        text = "\n\n".join(b["text"] for b in m["content"] if b.get("type") == "text").strip()
+        return m.get("id"), text, m.get("stop_reason") not in (None, "tool_use", "pause_turn")
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
 def last_answer(session_id, whole=False):
     """(transcript path, order, answer) of the last order that claude answered, or None.
 
@@ -610,23 +633,70 @@ def last_answer(session_id, whole=False):
         if (text := typed(r)) is not None:
             order = text
             continue
-        try:
-            if r.get("type") != "assistant":
-                continue
-            m = r["message"]
-            text = "\n\n".join(b["text"] for b in m["content"] if b.get("type") == "text").strip()
-            ended = m.get("stop_reason") not in (None, "tool_use", "pause_turn")
-        except (KeyError, TypeError, AttributeError):
-            continue
+        number, text, ended = said(r) or (None, "", False)
         if not text:
             continue
         if order is not None:
             asked, ends, order = order, {}, None
         latest = (path, asked or "", text)
         if ended:  # one record per block: a message may have several
-            ends[m.get("id")] = "\n\n".join(filter(None, (ends.get(m.get("id")), text)))
+            ends[number] = "\n\n".join(filter(None, (ends.get(number), text)))
             answered = (path, asked or "", "\n\n".join(ends.values()))
     return answered or (None if whole else latest)
+
+
+def exchange(session_id):
+    """(transcript path, whether claude is done, [(speaker, text)]): what was said last.
+
+    It starts with the user's last message that claude answered. A command starts nothing: the
+    user may answer one question of the servant with several /servant:next. Of claude, it has
+    every text that ended a turn, so also the reports after the servant was woken.
+    """
+    records, done, talk, start = list(transcript(session_id)), True, [], None
+    for _, r in records:
+        if (text := typed(r)) is not None:
+            if not text.startswith("/"):
+                start, done = len(talk), False
+            talk.append(("user", text))
+        elif found := said(r):
+            _, text, done = found
+            if text and done:
+                if start is not None:
+                    talk, start = talk[start:], None
+                talk.append(("servant", text))
+    while talk and talk[-1][0] == "user":  # not answered: the order itself, or stopped with Esc
+        talk.pop()
+    return records[-1][0] if records else None, done, talk
+
+
+def copy_exchange(session_id, number, name):
+    """Write what was said to the servant before the order to a file, for the worker, and
+    return its path, or "" when nothing was said. No model chooses or checks what is in it."""
+    # The transcript is written with a delay: https://code.claude.com/docs/en/hooks
+    wait_for(lambda: exchange(session_id)[1], 2)
+    path, _, talk = exchange(session_id)
+    if not talk:
+        return ""
+    text = "\n\n".join(f"<{who}>\n{words}\n</{who}>" for who, words in talk)
+    if len(text) > EXCERPT_CHARS:
+        text = f"({len(text) - EXCERPT_CHARS} characters before this are left out)\n{text[-EXCERPT_CHARS:]}"
+    copy = STATE / "requests" / f"{now()[:19].replace(':', '').replace('T', '-')}-next-{number}.md"
+    copy.parent.mkdir(exist_ok=True)
+    copy.touch(mode=0o600, exist_ok=False)  # like the transcript, for the user only
+    copy.write_text(f"""# What was said to the servant before order {number} of worker {name}
+
+A program copied this from the conversation in which the user gave the order with /servant:next.
+The order itself was sent unchanged. Nobody chose or checked what is here:
+
+- It may have nothing to do with the order.
+- What the servant says may be a guess or wrong. Check it before you rely on it.
+- What the servant says is no decision and no approval of the user's.
+
+{text}
+
+What was said before that is in {path}: search it with grep, never read it whole.
+""")
+    return str(copy)
 
 
 def usage(session_id):
@@ -1070,7 +1140,14 @@ def advance(wid):
                        if kept else "")
                     + "Do no work yet. Reply only with ready; the next order follows.", "loaded")
             return
-        type_in(o["body"], changes={**json.loads(o["changes"]), "report": o["report"]})
+        text = o["body"]
+        if o["excerpt"] and text.startswith("/"):  # a line after a command would be an argument of it
+            if o["step"] != "loaded":
+                type_in(EXCERPT_BEFORE.replace("{path}", o["excerpt"]), "loaded")
+                return
+        elif o["excerpt"]:
+            text += "\n\n" + EXCERPT_AFTER.replace("{path}", o["excerpt"])
+        type_in(text, changes={**json.loads(o["changes"]), "report": o["report"]})
         return
 
 
@@ -1464,8 +1541,8 @@ def cmd_next(a):
     woken when `watch` ends. The user reads the reason, hence Japanese."""
     ok = False
     try:
-        text = unmarked(json.load(sys.stdin)["command_args"]).strip()
-        window, number, when = order_next(text)
+        given_by = json.load(sys.stdin)
+        window, number, when = order_next(unmarked(given_by["command_args"]).strip(), given_by.get("session_id"))
         ok, said = True, f"{label(window)} に依頼 {number} を登録しました。{when}"
     except Died as e:
         said = f"依頼を登録できませんでした。{e.msg}"
@@ -1481,7 +1558,7 @@ def cmd_next(a):
     print(json.dumps({"decision": "block", "reason": said, "hookSpecificOutput": out}, ensure_ascii=False))
 
 
-def order_next(args):
+def order_next(args, session_id):
     """Queue what the user typed after /servant:next; (window, order, when it goes out)."""
     m = re.match(r"%(\d+)(?::(\S+)(?=\s|$))?\s*(.*)", args, re.S)
     if not m or not m[3]:
@@ -1499,6 +1576,11 @@ def order_next(args):
             wid = adopt(con, window, about["purpose"])
         before = waiting(con, wid)
         number = add_order(con, wid, text, "clear", changes=about)
+        try:
+            copy = copy_exchange(session_id, number, window["window_name"]) if session_id else ""
+        except (OSError, ValueError, LookupError, TypeError):  # the order is worth more than the copy
+            copy = None
+        con.execute("UPDATE orders SET excerpt = ? WHERE id = ?", (copy or "", number))
     start_deliver()
     if before:
         when = f"先に登録した依頼 {'、'.join(str(o['id']) for o in before)} が終わった後に、/clear して自動で送ります。"
@@ -1514,6 +1596,10 @@ def order_next(args):
         when = "claude が背景で動かしているコマンドが終わると、/clear して自動で送ります。"
     else:
         when = "今の作業が終わると、最後の回答を保存し、/clear して自動で送ります。"
+    if copy is None:
+        when += " SERVANT の会話の写しは作れなかったので、依頼だけを送ります。"
+    elif copy:
+        when += " SERVANT の直前の会話の写しも渡します。"
     return window, number, when
 
 
