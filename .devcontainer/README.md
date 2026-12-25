@@ -93,9 +93,9 @@ cat ~/.claude-devcontainer/networklogs/*/*.log | grep -E '^[0-9]{4}-' | \
 
 要件: `--cap-add=SYS_ADMIN` (eBPF kprobe アタッチに必要)。`devcontainer.json` で設定済み。
 
-## GHCR イメージのビルド
+## GHCR イメージ
 
-`.devcontainer/**`, `claude/**`, `.gitignore_global` を変更して master に push すると自動ビルド。
+`devcontainer.json` が参照する `ghcr.io/ktrysmt/claude-devcontainer:latest` の自動ビルドは廃止した。`.devcontainer/` や `claude/` を変更しても、このイメージには反映されない。
 
 ## ローカルデバッグビルド
 

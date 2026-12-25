@@ -65,11 +65,11 @@ Claude Code の `TeamCreate` API を使った並列実行パターンです。Le
 
 #### devcontainer
 
-Claude Code 用の Docker ベース分離開発環境です。マルチアーキテクチャ（amd64・arm64）イメージを GitHub Actions でビルドして GHCR へ公開します。
+Claude Code 用の Docker ベース分離開発環境です。GHCR に公開済みのマルチアーキテクチャ（amd64・arm64）イメージを使います。
 
 機能: eBPF ベースの TCP ネットワークトレース（`trace-network.sh`）、iptables ベースのホワイトリストファイアウォール（`init-firewall.sh`・`refresh-firewall.sh`）、Claude Code と MCP サーバーのセットアップ（`setup-claude.sh`）。
 
-`~/.claude-devcontainer` へのバインドマウントで設定を永続化します。`.devcontainer/*/` や `claude/*` の変更で GitHub Actions が自動ビルドします。
+`~/.claude-devcontainer` へのバインドマウントで設定を永続化します。イメージの自動ビルドは廃止済みで、`.devcontainer/` や `claude/` の変更はイメージに反映されません。
 
 ### Neovim エディタ
 
@@ -266,11 +266,11 @@ Aqua バックエンド: difftastic・yazi・sheldon
 
 #### devcontainer
 
-Claude Code 用の Docker ベース分離開発環境です。マルチアーキテクチャ（amd64・arm64）イメージを GitHub Actions でビルドして GHCR へ公開します。
+Claude Code 用の Docker ベース分離開発環境です。GHCR に公開済みのマルチアーキテクチャ（amd64・arm64）イメージを使います。
 
 機能: eBPF ベースの TCP ネットワークトレース（`trace-network.sh`）、iptables ベースのホワイトリストファイアウォール（`init-firewall.sh`・`refresh-firewall.sh`）、Claude Code と MCP サーバーのセットアップ（`setup-claude.sh`）。
 
-`~/.claude-devcontainer` へのバインドマウントで設定を永続化します。`.devcontainer/*/` や `claude/*` の変更で GitHub Actions が自動ビルドします。
+`~/.claude-devcontainer` へのバインドマウントで設定を永続化します。イメージの自動ビルドは廃止済みで、`.devcontainer/` や `claude/` の変更はイメージに反映されません。
 
 #### macos-apps
 

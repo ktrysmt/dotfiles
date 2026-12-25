@@ -30,10 +30,6 @@ sources:
     source_type: primary
     sha256: e8d85a540da70550dd4f649aa7214f4a694092651fed4b36b6d0caa4f4007376
     ingested: 2026-04-06
-  - path: /Users/dew/dotfiles/.github/workflows/devcontainer.yml
-    source_type: primary
-    sha256: 2f055aca8149ac1bfae59507de32f765f784c862450ad2daaef156d087218983
-    ingested: 2026-04-06
   - path: /Users/dew/dotfiles/.dockerignore
     source_type: secondary
     sha256: 2d6beb057201fd151ab658483e6d07c0b6dca82d33e1120833657e5625fbb1a6
@@ -52,13 +48,13 @@ related:
   - mcp-servers
   - claude-code-hooks
 created: 2026-04-06
-updated: 2026-04-18
+updated: 2026-12-26
 ---
 
 # DevContainer Environment
 
 ## Overview
-Docker-based isolated development environment (sandbox) for Claude Code. Multi-architecture (amd64, arm64) image built via GitHub Actions and published to GHCR. Features eBPF-based TCP network tracing, iptables-based firewall with whitelist domain filtering, and Claude Code setup with MCP servers. Persists config via bind mounts to ~/.claude-devcontainer.
+Docker-based isolated development environment (sandbox) for Claude Code. Multi-architecture (amd64, arm64) image published to GHCR (automatic build retired; the image is no longer updated). Features eBPF-based TCP network tracing, iptables-based firewall with whitelist domain filtering, and Claude Code setup with MCP servers. Persists config via bind mounts to ~/.claude-devcontainer.
 
 ## Key Facts
 - Dockerfile: multi-arch (amd64, arm64) with full toolchain and Claude Code
@@ -67,7 +63,7 @@ Docker-based isolated development environment (sandbox) for Claude Code. Multi-a
 - refresh-firewall.sh: cron-based firewall rule refresh
 - setup-claude.sh: Claude Code configuration and MCP server setup
 - trace-network.sh: eBPF-based TCP connection tracer; logs to ~/.claude/networklogs
-- GitHub Actions: multi-arch build and push to GHCR on .devcontainer/*/claude/* changes
+- GHCR image: automatic build via GitHub Actions retired on 2026-12-26; changes under .devcontainer/ and claude/ no longer reach the image
 - Docker config: detachKeys customization, experimental features enabled
 - Bind mount: ~/.claude-devcontainer for persistent config
 - claude.yml.example: GitHub Actions Claude Code integration example
@@ -88,7 +84,6 @@ Docker-based isolated development environment (sandbox) for Claude Code. Multi-a
 | 2026-04-06 | .devcontainer/refresh-firewall.sh | primary |
 | 2026-04-06 | .devcontainer/setup-claude.sh | primary |
 | 2026-04-06 | .devcontainer/trace-network.sh | primary |
-| 2026-04-06 | .github/workflows/devcontainer.yml | primary |
 | 2026-04-06 | .dockerignore | secondary |
 | 2026-04-06 | .docker/config.json | secondary |
 | 2026-04-06 | .github/claude.yml.example | secondary |
@@ -96,3 +91,4 @@ Docker-based isolated development environment (sandbox) for Claude Code. Multi-a
 ## Changelog
 - 2026-04-06: Initial creation from 11 devcontainer and Docker files
 - 2026-04-18: Added bidirectional relation to claude-code-hooks (tmux status hook has devcontainer TCP relay)
+- 2026-12-26: Removed the GitHub Actions build workflow from sources and facts
