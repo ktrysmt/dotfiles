@@ -10,11 +10,12 @@ number in the status line, or by its own name. The number is turned into a pane 
 call and never stored: `renumber-windows on` shifts it when a window closes.
 
 The ledger (~/.local/state/servant/servant.db) keeps what tmux and Claude Code do
-not know: purpose, URL, next step, history. The current state is read from tmux, ps and
-Claude Code's session files on every call; the ledger has only what `watch` last saw.
+not know: purpose, URL, next step, orders waiting to be sent, history. The current state is
+read from tmux, ps and Claude Code's session files on every call; the ledger has only what
+`watch` last saw.
 
-Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker or
-window, 4 name in use or ambiguous. `send` and `new --claude` only: 5 the text was not
+Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window or
+waiting order, 4 name in use or ambiguous. `send` and `new --claude` only: 5 the text was not
 typed, the worker is not ready; 6 not typed, the user has typed there; 7 typed, but look
 at the screen. On 5, 6 and 7 `new --claude` has created the worker, and `send --start`
 may have started claude; the same `send` can be run again.
@@ -46,35 +47,64 @@ NO_SESSION = "claude without a session"  # starting, exiting, or in a startup di
 STARTUP_SECONDS = 20
 NUMBERED = re.compile(r":(\d+)(?::(.*))?|(\d+):(.+)")  # :6, :6:name, or 6:name as label() prints it
 AT_PROMPT = ("idle", "shell")  # shell: idle, while a background command of its own still runs
+FREE = ("claude idle", "claude shell", "zsh")  # the states of a worker that can take an order
 REPORT = "; the result is a report for the user"
 READ_LINES, LINE_CHARS = 40, 100  # `read` prints at most this many lines, and this many characters per line on average
 COMMAND_LIMIT = 500  # characters of a command that _servant_preexec in zsh/async.zsh keeps
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS workers (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  dir TEXT NOT NULL,
-  origin TEXT NOT NULL CHECK (origin IN ('servant', 'user')),
-  purpose TEXT NOT NULL,
-  url TEXT NOT NULL DEFAULT '',
-  next TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL,
-  finished_at TEXT,
-  claude_session TEXT,  -- the last claude seen here, for claude --resume
-  claude_dir TEXT,
-  seen TEXT,     -- the state `watch` last saw, or SENT; NULL: take the next one as it is
-  seen_at TEXT,
-  report INTEGER NOT NULL DEFAULT 0  -- 1: the user reads the result of the last order in the window
-);
-CREATE TABLE IF NOT EXISTS events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  worker_id INTEGER NOT NULL REFERENCES workers(id),
-  at TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  body TEXT NOT NULL DEFAULT ''
-);
-"""
+
+def first_tables(con):
+    """For a new ledger, and for one older than the version number: that one has both
+    tables, perhaps without the last column."""
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS workers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          dir TEXT NOT NULL,
+          origin TEXT NOT NULL CHECK (origin IN ('servant', 'user')),
+          purpose TEXT NOT NULL,
+          url TEXT NOT NULL DEFAULT '',
+          next TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          finished_at TEXT,
+          claude_session TEXT,  -- the last claude seen here, for claude --resume
+          claude_dir TEXT,
+          seen TEXT,     -- the state `watch` last saw, or SENT; NULL: take the next one as it is
+          seen_at TEXT,
+          report INTEGER NOT NULL DEFAULT 0  -- 1: the user reads the result of the last order in the window
+        )""")
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          worker_id INTEGER NOT NULL REFERENCES workers(id),
+          at TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          body TEXT NOT NULL DEFAULT ''
+        )""")
+    if "report" not in [c["name"] for c in con.execute("PRAGMA table_info(workers)")]:
+        con.execute("ALTER TABLE workers ADD COLUMN report INTEGER NOT NULL DEFAULT 0")
+
+
+def orders_table(con):
+    con.execute("""
+        CREATE TABLE orders (  -- the queue of each worker, in the order of the IDs
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          worker_id INTEGER NOT NULL REFERENCES workers(id),
+          target TEXT NOT NULL CHECK (target IN ('claude', 'zsh')),
+          body TEXT NOT NULL,
+          clear INTEGER NOT NULL DEFAULT 0,   -- 1: /clear goes first
+          report INTEGER NOT NULL DEFAULT 0,  -- for workers.report, when the order is sent
+          created_at TEXT NOT NULL,
+          sent_at TEXT,
+          dropped_at TEXT  -- an order with neither of these two times is waiting
+        )""")
+
+
+# PRAGMA user_version of a ledger is the number of these steps it has had. To change the
+# schema, append a step, and never edit one that a ledger may have had. A step only adds
+# tables, and columns that are nullable or have a default: every row stays, and a `watch`
+# still running the worker.py from before the change goes on working.
+MIGRATIONS = (first_tables, orders_table)
 
 
 def die(msg, code=1):
@@ -82,8 +112,8 @@ def die(msg, code=1):
     sys.exit(code)
 
 
-def now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+def now(precision="seconds"):
+    return datetime.now().astimezone().isoformat(timespec=precision)
 
 
 def tmux(*args, stdin=None):
@@ -103,10 +133,11 @@ def ledger():
     con = sqlite3.connect(DB, timeout=30, isolation_level=None)
     con.row_factory = sqlite3.Row
     try:
-        con.executescript(SCHEMA)
         con.execute("BEGIN IMMEDIATE")
-        if "report" not in [c["name"] for c in con.execute("PRAGMA table_info(workers)")]:  # an older ledger
-            con.execute("ALTER TABLE workers ADD COLUMN report INTEGER NOT NULL DEFAULT 0")
+        version = con.execute("PRAGMA user_version").fetchone()[0]
+        for number, step in enumerate(MIGRATIONS[version:], version + 1):
+            step(con)
+            con.execute(f"PRAGMA user_version = {number}")  # rolled back with the step
         yield con
         con.execute("COMMIT")
     except BaseException:
@@ -118,8 +149,38 @@ def ledger():
 
 
 def log(con, wid, kind, body=""):
+    # user_input() compares this time with what claude records: /clear and the order after
+    # it are often sent within one second.
     con.execute("INSERT INTO events (worker_id, at, kind, body) VALUES (?, ?, ?, ?)",
-                (wid, now(), kind, body))
+                (wid, now("milliseconds"), kind, body))
+
+
+def waiting(con, wid):
+    """The orders in the worker's queue, the next one first."""
+    return con.execute("SELECT * FROM orders WHERE worker_id = ? AND sent_at IS NULL AND dropped_at IS NULL "
+                       "ORDER BY id", (wid,)).fetchall()
+
+
+def order_line(o, limit=100):
+    text = " ".join(o["body"].split())
+    return (f"order {o['id']}" + (" for zsh" if o["target"] == "zsh" else "") + (", /clear first" if o["clear"] else "")
+            + f": {text[:limit]}" + (" (cut)" if len(text) > limit else ""))
+
+
+def drop(con, o):
+    con.execute("UPDATE orders SET dropped_at = ? WHERE id = ?", (now(), o["id"]))
+    log(con, o["worker_id"], "order-dropped", f"order {o['id']}: {o['body']}")
+
+
+def close(con, wid, kind):
+    """End the record of a worker. Its waiting orders can no longer be sent: they are
+    dropped, and returned as lines for the output."""
+    con.execute("UPDATE workers SET finished_at = ? WHERE id = ?", (now(), wid))
+    log(con, wid, kind)
+    left = waiting(con, wid)
+    for o in left:
+        drop(con, o)
+    return "".join(f"\nnever sent, dropped: {order_line(o)}" for o in left)
 
 
 def width(s):
@@ -226,7 +287,7 @@ def state_of(pane, procs):
 
 def finished_report(r, state):
     """True when the worker is done with an order whose result the user reads in the window."""
-    return bool(r["report"]) and state in ("claude idle", "claude shell", "zsh")
+    return bool(r["report"]) and state in FREE
 
 
 def note_session(con, wid, pane, procs):
@@ -432,7 +493,8 @@ def user_input(con, wid, pane, session):
         return [t for at, t in human_inputs(session["sessionId"]) if at >= since and squash(t) != ours]
     ours = squash(last["body"])[:COMMAND_LIMIT] if last["kind"] == "sent-zsh" else None
     command = last_command(pane)
-    return [command[1]] if command and command[0] >= since.timestamp() and command[1] != ours else []
+    # zsh gives whole seconds.
+    return [command[1]] if command and command[0] >= int(since.timestamp()) and command[1] != ours else []
 
 
 def see(con, wid, state):
@@ -489,27 +551,43 @@ def read_text(to, optional=False):
 
 
 def cmd_send(a):
-    start = a.start or a.resume
-    if start and a.to != "claude":
+    start, order = a.start or a.resume, None
+    if not (a.to or a.queued):
+        die("--to is missing", 2)
+    if start and a.to == "zsh":
         die("--start and --resume need --to claude", 2)
-    text, changes = read_text(a.to, optional=start), given(a, "purpose", "url", "next")
-    if text:
-        changes["report"] = int(a.report)  # every order decides anew
+    # With --queued standard input is not even read: one left open would block the call.
+    text, changes = "" if a.queued else read_text(a.to, optional=start), given(a, "purpose", "url", "next")
     with ledger() as con:
         window = aim(con, a.worker)
+        if a.queued:
+            queue = waiting(con, worker_id(window))
+            if not queue:
+                die(f"no order is waiting for {label(window)}", 3)
+            order = queue[0]
+    to = order["target"] if order else a.to
+    if a.to not in (None, to) or (start and to != "claude"):
+        die(f"order {order['id']} is for {to}", 2)
+    if order:
+        text = order["body"]
+    if text:
+        changes["report"] = int(a.report or bool(order and order["report"]))  # every order decides anew
     adopting = worker_id(window) is None
     if adopting and not a.adopt:
         die(f"{label(window)} is the user's window: nothing typed, --adopt <purpose> is missing", 2)
     how = {"profile": a.profile, "after_user_input": a.after_user_input, "purpose": a.adopt}
     if start:
         window = start_claude(window, a.resume, **how)
+    if order and order["clear"]:
+        window = send(window["pane_id"], "/clear", "claude", order=order, prepares=True, **how)
+        await_claude(window, "claude has not finished /clear")
     if text:
-        window = send(window["pane_id"], text, a.to, changes=changes, **how)
+        window = send(window["pane_id"], text, to, changes=changes, order=order, **how)
     elif changes and worker_id(window) is not None:
         with ledger() as con:
             record(con, worker_id(window), changes)
     done(label(window) + (" adopted," if adopting and worker_id(window) is not None else "")
-         + (" sent" if text else " claude runs, no text sent"))
+         + (f" order {order['id']} sent" if order else " sent" if text else " claude runs, no text sent"))
 
 
 def start_claude(window, resume=False, **how):
@@ -531,24 +609,29 @@ def start_claude(window, resume=False, **how):
             if directory and directory != window["pane_current_path"]:
                 command = f"cd -- {shlex.quote(directory)} && {command}"
         window = send(window["pane_id"], command, "zsh", **how)
+    await_claude(window, "claude has not finished starting")
+    return window
 
+
+def await_claude(window, otherwise):
+    """Wait until the claude in the window, started or cleared a moment ago, takes input."""
     def ready():
         _, session, _ = foreground(window, processes())
         return session and session.get("status") in AT_PROMPT and claude_input(window["pane_id"]) == ""
     if not wait_for(ready, STARTUP_SECONDS):
-        die(f"{label(window)}: the text was not typed, claude has not finished starting", NOT_READY)
+        die(f"{label(window)}: the text was not typed, {otherwise}", NOT_READY)
     if (wid := worker_id(window)) is not None:
         with ledger() as con:
             see(con, wid, None)  # idle because nothing was asked yet: not news for `watch`
-    return window
 
 
-def send(pane, text, to, profile=None, after_user_input=False, purpose=None, changes=None):
+def send(pane, text, to, profile=None, after_user_input=False, purpose=None, changes=None, order=None, prepares=False):
     """Type the text into the pane with this ID and submit it; return the pane as it is now.
 
     `changes` to the record are kept only when the text is submitted. A window of the
     user's is adopted, with `purpose`, when something is typed into it and not before: one
-    that is refused stays as it was.
+    that is refused stays as it was. `order` is the waiting order the text comes from, or
+    with `prepares` the one it prepares for; the order leaves the queue with its own text.
     """
     read = claude_input if to == "claude" else zsh_input
 
@@ -564,6 +647,8 @@ def send(pane, text, to, profile=None, after_user_input=False, purpose=None, cha
         def refuse(why):
             die(f"{label(window)}: nothing typed, {why}", NOT_READY)
 
+        if order and con.execute("SELECT * FROM orders WHERE id = ?", (order["id"],)).fetchone() != order:
+            die(f"{label(window)}: nothing typed, order {order['id']} was sent, dropped or replaced meanwhile", 3)
         # Keys sent to a pane in copy mode go to copy mode; synchronized panes all get them.
         if tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}#{pane_synchronized}") != "00":
             refuse("the pane is in copy mode or synchronized with others")
@@ -607,6 +692,8 @@ def send(pane, text, to, profile=None, after_user_input=False, purpose=None, cha
         if submitted:
             record(con, wid, changes or {})
             log(con, wid, f"sent-{to}", text)
+            if order and not prepares:
+                con.execute("UPDATE orders SET sent_at = ? WHERE id = ?", (now(), order["id"]))
             see(con, wid, SENT if to == "zsh" else "claude busy")
             sent = datetime.fromisoformat(now())
             tmux("send-keys", "-t", pane, "Enter")
@@ -684,6 +771,8 @@ def look(con, a, pending):
                     what += f" with status {command[2]}"
             if what != "claude ended" and finished_report(r, state):
                 what += REPORT
+            if state in FREE and (queue := waiting(con, wid)):
+                what += f"; order {queue[0]['id']} is waiting"
         see(con, wid, state)
         log(con, wid, "noticed", what)
         reports.append(f"{label(pane) if pane else r['name']}: {what}")
@@ -797,7 +886,7 @@ def cmd_read(a):
     with ledger() as con:
         pane = aim(con, a.window)
         procs, wid = processes(), worker_id(pane)
-        r = None
+        r, queue = None, waiting(con, wid)
         if wid is not None:
             note_session(con, wid, pane, procs)
             r = con.execute("SELECT * FROM workers WHERE id = ?", (wid,)).fetchone()
@@ -807,6 +896,8 @@ def cmd_read(a):
     for k in ("purpose", "next", "url"):
         if r and r[k]:
             print(f"{k}: {r[k]}")
+    for o in queue:
+        print(f"waiting: {order_line(o)}")
     if report and a.lines is None:
         print("--- screen left out: the user reads it in the window")
         return
@@ -824,6 +915,42 @@ def cmd_read(a):
     print("--- screen", text, sep="\n")
 
 
+def cmd_queue(a):
+    if a.clear and a.to != "claude":
+        die("--clear needs --to claude", 2)
+    text = read_text(a.to)
+    with ledger() as con:
+        panes = worker_panes()
+        sync_names(con, panes)
+        r = find(con, a.worker)
+        if r["finished_at"]:
+            die(f"w{r['id']} is finished", 1)
+        content = (a.to, text, int(a.clear), int(a.report))
+        if a.replace is None:
+            number = con.execute("INSERT INTO orders (target, body, clear, report, worker_id, created_at) "
+                                 "VALUES (?, ?, ?, ?, ?, ?)", (*content, r["id"], now())).lastrowid
+        else:
+            number = a.replace
+            if number not in [o["id"] for o in waiting(con, r["id"])]:
+                die(f"order {number} is not waiting for {r['name']}", 3)
+            con.execute("UPDATE orders SET target = ?, body = ?, clear = ?, report = ? WHERE id = ?", (*content, number))
+        what = "queued" if a.replace is None else "replaced"
+        log(con, r["id"], f"order-{what}", f"order {number}: {text}")
+    pane = panes.get(r["id"])
+    # With the state: `watch` does not report a worker that is idle already.
+    done(f"{label(pane) if pane else r['name']} order {number} {what}, {state_of(pane, processes())}")
+
+
+def cmd_drop(a):
+    with ledger() as con:
+        o = con.execute("SELECT * FROM orders WHERE id = ? AND sent_at IS NULL AND dropped_at IS NULL",
+                        (a.order,)).fetchone()
+        if not o:
+            die(f"order {a.order} is not waiting", 3)
+        drop(con, o)
+    print(f"dropped {order_line(o)}")
+
+
 def cmd_release(a):
     with ledger() as con:
         panes = worker_panes()
@@ -832,13 +959,12 @@ def cmd_release(a):
         pane = panes.get(r["id"])
         if not pane:
             die(f"w{r['id']} has no window; use finish", 1)
-        con.execute("UPDATE workers SET finished_at = ? WHERE id = ?", (now(), r["id"]))
-        log(con, r["id"], "released")
+        left = close(con, r["id"], "released")
         args = ["set-option", "-pu", "-t", pane["pane_id"], "@servant-id"]
         if not any(p["window_id"] == pane["window_id"] for i, p in panes.items() if i != r["id"]):
             args += [";", "set-option", "-wu", "-t", pane["pane_id"], "@servant-window"]
         tmux(*args)
-    print(f"w{r['id']} released: {pane['window_name']} is the user's window")
+    print(f"w{r['id']} released: {pane['window_name']} is the user's window{left}")
 
 
 def snapshot(con, include_finished):
@@ -856,6 +982,7 @@ def snapshot(con, include_finished):
         w["cwd"] = pane["pane_current_path"] if pane else None
         state = state_of(pane, procs)
         w["state"] = "finished" if r["finished_at"] else state + (REPORT if finished_report(r, state) else "")
+        w["orders"] = [dict(o) for o in waiting(con, r["id"])]
         out.append(w)
     return out
 
@@ -874,6 +1001,9 @@ def cmd_list(a):
     widths = [max(width(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
         print("  ".join(c + " " * (n - width(c)) for c, n in zip(r, widths)).rstrip())
+    for w in workers:
+        for o in w["orders"]:
+            print(f"waiting for {w['name']}: {order_line(o)}")
 
 
 def cmd_show(a):
@@ -886,8 +1016,11 @@ def cmd_show(a):
     for k in ("id", "name", "state", "window", "pane", "origin", "dir", "cwd", "purpose", "url", "next", "report", "claude_session", "claude_dir",
               "created_at", "finished_at"):
         print(f"{k}: {w[k] or '-'}")
+    for o in w["orders"]:
+        print(f"waiting: {order_line(o, sys.maxsize)}")
     for e in reversed(events):
-        print(f"  {e['at']}  {e['kind']}  {' '.join(e['body'].split())[:200]}".rstrip())
+        at = datetime.fromisoformat(e["at"]).isoformat(timespec="seconds")
+        print(f"  {at}  {e['kind']}  {' '.join(e['body'].split())[:200]}".rstrip())
 
 
 def cmd_set(a):
@@ -916,10 +1049,8 @@ def cmd_finish(a):
         r = find(con, a.worker)
         if r["id"] in worker_panes():
             die(f"w{r['id']} still has a window; the user closes it first", 1)
-        if not r["finished_at"]:
-            con.execute("UPDATE workers SET finished_at = ? WHERE id = ?", (now(), r["id"]))
-            log(con, r["id"], "finished")
-    print(f"w{r['id']} finished")
+        left = "" if r["finished_at"] else close(con, r["id"], "finished")
+    print(f"w{r['id']} finished{left}")
 
 
 def main():
@@ -952,7 +1083,10 @@ def main():
     s = sub.add_parser("send", help="type the text on standard input into a worker and submit it")
     s.add_argument("worker", help="a worker's ID or name, or a window as for adopt")
     s.add_argument("--adopt", metavar="PURPOSE", help="adopt the window with this purpose if it is the user's")
-    s.add_argument("--to", required=True, choices=("claude", "zsh"), help="the program that must be reading the keys")
+    s.add_argument("--to", choices=("claude", "zsh"),
+                   help="the program that must be reading the keys; required without --queued")
+    s.add_argument("--queued", action="store_true",
+                   help="send the next order in the worker's queue instead of standard input")
     s.add_argument("--profile", help="the aws-vault profile zsh must be running in")
     s.add_argument("--after-user-input", action="store_true",
                    help="send although the user has typed into this worker since the last send")
@@ -963,6 +1097,16 @@ def main():
         s.add_argument(f"--{k}", help="change the record, once the text is submitted")
     s.add_argument("--report", action="store_true", help="the user reads the result in the window")
     s.set_defaults(f=cmd_send)
+    s = sub.add_parser("queue", help="keep the text on standard input as an order to send later, with send --queued")
+    s.add_argument("worker", help="a worker's ID or name, or its window number as for adopt")
+    s.add_argument("--to", required=True, choices=("claude", "zsh"), help="the program the order is for")
+    s.add_argument("--clear", action="store_true", help="send /clear to claude before the order")
+    s.add_argument("--report", action="store_true", help="the user reads the result in the window")
+    s.add_argument("--replace", metavar="ORDER", type=int, help="rewrite this waiting order, which keeps its place")
+    s.set_defaults(f=cmd_queue)
+    s = sub.add_parser("drop", help="take a waiting order out of its queue")
+    s.add_argument("order", type=int, help="the number that queue, list and read print")
+    s.set_defaults(f=cmd_drop)
     s = sub.add_parser("watch", help="wait until a worker needs attention, print why, and exit")
     s.add_argument("--interval", type=float, default=5, help="seconds between two looks")
     s.add_argument("--busy-after", type=int, default=900, help="report a claude busy for this many seconds")

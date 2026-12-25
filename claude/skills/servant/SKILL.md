@@ -36,19 +36,22 @@ number in the tmux status line. `<window>` can also be a window of the user's.
 
 | Command | Use |
 |---|---|
-| `W list [--all] [--json]` | Every open worker with its state read live from tmux and Claude Code |
-| `W read <window> [--lines <n>]` | State, record and the last 40 lines on the screen of one window. Changes nothing. For a finished report no screen, unless `--lines` is given |
-| `W show <worker>` | One worker, with its last 20 events |
+| `W list [--all] [--json]` | Every open worker with its state read live from tmux and Claude Code, and the orders that wait |
+| `W read <window> [--lines <n>]` | State, record, waiting orders and the last 40 lines on the screen of one window. Changes nothing. For a finished report no screen, unless `--lines` is given |
+| `W show <worker>` | One worker, with its waiting orders in full and its last 20 events |
 | `W new <name> --dir <dir> --purpose <text> [--url <url>] [--next <text>] [--claude [--report]]` | Create a window in the background and record it. With `--claude`, also start Claude Code there and send it the text on standard input |
 | `W adopt <window> --purpose <text> [--url <url>] [--next <text>]` | Start managing a window the user made |
 | `W send <window> --to claude\|zsh [--start\|--resume] [--report] [--adopt <purpose>] [--purpose <text>] [--next <text>] [--url <url>] [--profile <profile>] [--after-user-input]` | Type the text on standard input into the worker and submit it, starting claude first and updating the record if asked. See "Sending" |
+| `W queue <worker> --to claude\|zsh [--clear] [--report] [--replace <order>]` | Keep the text on standard input as an order to send later. See "Orders for later" |
+| `W send <worker> --queued [options of W send]` | Send the next order in the worker's queue. Reads no standard input |
+| `W drop <order>` | Take a waiting order out of its queue |
 | `W watch` | Wait until a worker needs attention. See "Watching" |
-| `W release <worker>` | Give the window back to the user. It stays open with everything in it running |
+| `W release <worker>` | Give the window back to the user. It stays open with everything in it running. Prints the waiting orders, which are dropped |
 | `W set <worker> [--purpose] [--url] [--next] [--name] [--report\|--no-report]` | Update the record; `--name` also renames the window |
-| `W finish <worker>` | Close the record of a worker whose window the user has closed |
+| `W finish <worker>` | Close the record of a worker whose window the user has closed. Prints the waiting orders, which are dropped |
 
-Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker or
-window, 4 name in use or ambiguous. On 4, show the user the windows that matched and ask
+Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window or
+waiting order, 4 name in use or ambiguous. On 4, show the user the windows that matched and ask
 which one they mean, or for `W new`, whether to use another name. `W send` adds 5, 6 and 7,
 and so does `W new --claude`, which has then created the worker: go on with `W send`.
 
@@ -128,6 +131,46 @@ A zsh the user opened before the hooks in `zsh/async.zsh` were loaded does not r
 the user typed. Read the screen before sending there on your own; an order the user has just
 given needs no look first.
 
+## Orders for later
+
+An order that cannot go out yet, because the worker is busy or another order comes first,
+goes into the worker's queue. Never keep it in `next` or only in this conversation:
+
+```bash
+~/.claude/skills/servant/worker.py queue 1773/etf --to claude [--clear] [--report] <<'EOF'
+<the instruction>
+EOF
+```
+
+- One call per order, in the order they are to be sent. The text and `--report` follow the
+  same rules as for `W send`.
+- `--clear` sends `/clear` right before the order. The worker forgets its conversation, so
+  give it only when the user asked for that. Never queue `/clear` as an order of its own.
+- Get the approval that "Sending" asks for before you queue the order, not when you send it:
+  after a `/clear` of yours only the queue is left. A queued order needs no second approval.
+- `--replace <order>` rewrites a waiting order in its place: give the whole text and every
+  option again. `W drop <order>` removes one the user no longer wants.
+- The queue is only for workers. When the user names a window of theirs, run
+  `W adopt <window> --purpose '<text>' && W queue <window> ...` in one call.
+- The output ends with the worker's state. When that is `claude idle` or `zsh`, no watch will
+  wake you for the order: send it now, unless a result has to be checked first.
+
+`order <n> is waiting` in a line of `W watch` means that the worker is free for it:
+
+1. `W read` the result. This prints the waiting orders too.
+2. If the order still fits the result, send it, with what to check afterwards as `--next`:
+   `W send 1773/etf --queued --next '<text>'`. If it does not, or the user has to decide
+   something first, leave it in the queue and ask.
+3. Report the result, and which order you sent, in one message.
+
+When the line also says `a report for the user`, send nothing: the next order would push the
+report off the screen. Tell the user that the report is ready and which order waits, and
+send it once they say they have read the report.
+
+After exit 5 or 6 the order is still in the queue. After 7 look with `W list`: it is there
+only when the text was not submitted. After 3 no order waits, or another call changed it
+just now.
+
 ## Reports for the user
 
 Some results are for a human to read whole: a `/recheck` of trading, a review, a written
@@ -136,7 +179,8 @@ report. Your reading them only fills your context. Give `--report` with such an 
 yours to read and report, as when the user asked for an answer of a few lines.
 
 When `W watch`, `W list` or `W read` says `a report for the user`, the work is finished.
-Tell the user so in one line with the window's number and name, and nothing else:
+Tell the user so in one line with the window's number and name, and nothing else but an
+order that waits:
 
 `6:recheck の報告書ができました。window を開いて読んでください。`
 
@@ -152,15 +196,16 @@ order went out without `--report`, run `W set <worker> --report`.
 `W watch` waits until a worker needs attention, prints one line per worker, and exits.
 Run it with the Bash tool and `run_in_background: true`, as a command on its own; you are
 woken when it exits. Keep exactly one running while there is any worker: start it on
-start, each time it has exited, and when `W new`, `W adopt` or `W send` prints `no watch is
-running`. "another watch is running" is not an error.
+start, each time it has exited, and when `W new`, `W adopt`, `W send` or `W queue` prints
+`no watch is running`. "another watch is running" is not an error.
 
 When it wakes you:
 
 | Line | Do |
 |---|---|
 | any line with `a report for the user` | See "Reports for the user": one line to the user, no reading |
-| `claude idle` | `W read` once, then report the result, or send the next instruction if the user has already decided it |
+| any line with `order <n> is waiting` | See "Orders for later" |
+| `claude idle` | `W read` once, then report the result |
 | `claude waiting: ...` | Tell the user what is asked and in which window. The user answers there |
 | `claude is idle, and a background command ...` | As for `claude idle`; it may continue by itself |
 | `claude ended` | Tell the user, and ask whether to start it again |
@@ -173,7 +218,7 @@ The 40 lines of `W read` are enough for a report to the user. Ask for more with 
 only when the answer itself is cut off. Do not investigate what you read there: that is
 work for a worker, when the user asks for it.
 
-A worker the user is typing into is not reported. Never poll with `sleep` or repeated
+A worker the user is typing into is not reported, even when an order waits for it. Never poll with `sleep` or repeated
 `W list` calls.
 
 ## Restarting claude in a worker
@@ -222,14 +267,16 @@ number alone.
 ## On start, and after /clear
 
 Run `W list` and report, in Japanese: the workers that need the user, then the rest. A
-worker in state `no window` lost its window: ask whether to recreate it or finish it.
+worker in state `no window` lost its window: ask whether to recreate it or finish it. For an
+order that waits for an idle worker, go on as in "Orders for later".
 
 ## While working
 
 - Work that changes files needs a directory no other worker uses. Check
   `W list --json | jq -c '.[] | [.name, .dir]'`; if one has the same directory, propose a
   separate git worktree first.
-- Write purpose and next in Japanese, one short line each. Update `--next` whenever the
+- Write purpose and next in Japanese, one short line each. `next` holds only what to check in
+  a result, or what the user has to decide; an order to send goes into the queue. Update `--next` whenever the
   user decides something, so that a fresh session can continue from the ledger alone: with
   the order when one follows, otherwise with `W set`.
 - Never state a worker's state from memory. Run `W list` again.
