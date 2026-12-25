@@ -1,0 +1,31 @@
+#!/bin/sh
+# Carry the @manual-rename window flag across a tmux-resurrect save and restore.
+# tmux-resurrect saves window names but no user options, so without this the zsh
+# hook _tmux_auto_rename (zsh/async.zsh) overwrites restored names with $PWD.
+#
+# Usage: tmux-resurrect-manual-rename save|restore <resurrect state file>
+
+file="$2"
+[ -f "$file" ] || exit 1
+tab="$(printf '\t')"
+
+case "$1" in
+  save)
+    # tmux-resurrect ignores line types it does not know.
+    tmux list-windows -a -f '#{==:#{@manual-rename},1}' \
+      -F "manual_rename${tab}#{session_name}${tab}#{window_index}${tab}:#{window_name}" >>"$file"
+    ;;
+  restore)
+    grep "^manual_rename${tab}" "$file" | while IFS="$tab" read -r _ session index name; do
+      target="=${session}:${index}"
+      # Set the flag first, then the name: a shell that has already started in the
+      # restored window may have renamed it.
+      tmux set-option -w -t "$target" @manual-rename 1 &&
+        tmux rename-window -t "$target" -- "${name#:}"
+    done
+    ;;
+  *)
+    echo "usage: ${0##*/} save|restore <resurrect state file>" >&2
+    exit 1
+    ;;
+esac

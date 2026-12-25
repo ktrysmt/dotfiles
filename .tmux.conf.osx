@@ -162,6 +162,9 @@ set -g @plugin 'tmux-plugins/tmux-open'
 
 set -g @resurrect-save 'M-w'
 set -g @resurrect-restore 'M-r'
+# keep names set with `prefix ,` after a restore (hooks are eval'ed inside save.sh / restore.sh)
+set -g @resurrect-hook-post-save-layout '~/dotfiles/bin/tmux-resurrect-manual-rename save'
+set -g @resurrect-hook-post-restore-all '~/dotfiles/bin/tmux-resurrect-manual-rename restore "$(last_resurrect_file)"'
 
 # set -g @plugin 'tmux-plugins/tmux-continuum'
 # set -g @continuum-restore 'on'
