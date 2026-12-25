@@ -704,15 +704,23 @@ add-zsh-hook precmd _servant_precmd
 # ------
 # servant: the Claude Code session I talk to, which owns the tmux windows it creates
 # (claude/skills/servant). Runs in the current pane; a second call jumps to the
-# session that is already running.
-# servant [list [--all]]
+# session that is already running. --model reaches only this session, not the claude
+# in the other windows: https://code.claude.com/docs/en/model-config
+# servant [--model <model>]
+# servant list [--all]
 # ------
 function servant() {
   emulate -L zsh
   local dir="$HOME/.local/state/servant"
   local skill="$HOME/.claude/skills/servant"
+  local usage="usage: servant [--model <model>] | servant list [--all]"
+  local -a model
   case "${1:-start}" in
-    start)
+    start|--model)
+      if [[ "$1" == --model ]]; then
+        [[ $# -eq 2 && -n "$2" ]] || { print -r -- "$usage" >&2; return 1; }
+        model=(--model "$2")
+      fi
       [[ -n "$TMUX" && -n "$TMUX_PANE" ]] || { print -r -- "servant: run it inside tmux" >&2; return 1; }
       # The session files are the only place that maps a session to its tmux pane.
       local pid pane f
@@ -720,19 +728,23 @@ function servant() {
         jq -r 'select(.kind == "interactive" and .name == "servant" and .tmux != null) | "\(.pid) \(.tmux | split(".") | last)"' "$f" 2>/dev/null
       done | while read -r pid pane; do
         kill -0 "$pid" 2>/dev/null || continue
+        if (( $#model )); then
+          print -r -- "servant: already running in $pane, --model not applied: /exit it first, or run /model there and press s" >&2
+          return 1
+        fi
         print -r -- "servant: already running in $pane"
         tmux switch-client -t "$pane"
         return
       done
       mkdir -p -- "$dir" || return 1
       tmux set-option -w -t "$TMUX_PANE" @manual-rename 1 \; rename-window -t "$TMUX_PANE" SERVANT
-      ( builtin cd -q -- "$dir" && claude --name servant --settings "$skill/settings.json" "/servant" )
+      ( builtin cd -q -- "$dir" && claude "${model[@]}" --name servant --settings "$skill/settings.json" "/servant" )
       ;;
     list)
       "$skill/worker.py" "$@"
       ;;
     *)
-      print -r -- "usage: servant [list [--all]]" >&2
+      print -r -- "$usage" >&2
       return 1
       ;;
   esac

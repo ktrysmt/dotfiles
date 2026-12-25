@@ -94,7 +94,14 @@ flowchart TB
 
 ### 使うモデル
 
-servant の `claude` は、ワーカーや手動の window の `claude` と同じく、既定のモデルの Opus で動きます。`servant` 関数は、`claude` に `--model` を渡しません。環境変数 `ANTHROPIC_MODEL` か、設定ファイルの `model` を指定すると、指定したモデルがアカウントの既定値より優先されます。根拠は <https://code.claude.com/docs/en/model-config> です。
+servant の `claude` は、ワーカーや手動の window の `claude` と同じく、既定のモデルの Opus で動きます。環境変数 `ANTHROPIC_MODEL` か、設定ファイルの `model` を指定すると、指定したモデルがアカウントの既定値より優先されます。根拠は <https://code.claude.com/docs/en/model-config> です。
+
+利用枠の上限が近いときは、利用者が `servant --model sonnet` で起動します。`servant` 関数は、`--model` の値を `claude` にそのまま渡します。`--model` は、起動した servant だけに効きます。ワーカーの `claude` は既定のモデルで動きます。
+
+servant が既に動いているとき、`servant --model sonnet` はエラーを返し、動いている servant のモデルを変えません。モデルを変えるには、次のどちらかを使います。
+
+- servant を `/exit` で終了し、`servant --model sonnet` で起動し直します。
+- servant で `/model` を開き、Sonnet を選んで `s` を押します。`s` は、開いているセッションのモデルだけを変えます。Enter を押すか `/model sonnet` と入力すると、新しく起動するほかの `claude` の既定のモデルも変わります。
 
 「確かめたこと」にある Sonnet の記録は、servant を `--model sonnet` で起動して試した結果です。
 
