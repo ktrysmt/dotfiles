@@ -1,4 +1,7 @@
 {
+  "env": {
+    "CLAUDE_CODE_PLUGIN_DIRS": "~/.claude/skills/servant/plugin"
+  },
   "permissions": {
     "allow": [
       "Skill(servant)",
@@ -14,6 +17,7 @@
       "Bash(tmux new-window*)",
       "Bash(tmux neww*)",
       "Bash(tmux set*)",
+      "Bash(tmux capture*)",
       "Bash(sqlite3 *servant.db*)"
     ]
   }

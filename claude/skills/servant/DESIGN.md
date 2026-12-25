@@ -1,6 +1,6 @@
 # servant の設計
 
-この文書は、servant の方針を記録します。実装済みなのは、「導入の順序」の手順 1 から手順 5 までです。専用コマンドは `worker.py`、servant への指示は `SKILL.md`、起動は `zsh/async.zsh` の `servant` 関数にあります。
+この文書は、servant の方針を記録します。実装済みなのは、「導入の順序」の手順 1 から手順 5 までです。専用コマンドは `worker.py`、servant への指示は `SKILL.md`、利用者が打つ `/servant:new` は `plugin/`、起動は `zsh/async.zsh` の `servant` 関数にあります。
 
 Jira を 20 分ごとに巡回していた旧版は廃止しました。`servant.py` と `guard.py` は旧版のファイルで、今はどこからも使いません。Jira との連携は、旧版を引き継がずに新しく設計します。
 
@@ -21,7 +21,7 @@ Jira を 20 分ごとに巡回していた旧版は廃止しました。`servant
 
 servant が管理するのは、servant が作った window と、利用者が名指しで任せた window だけです。
 
-- servant は手動の window に文字を送りません。改名、終了、台帳への記録、状態の監視もしません。
+- servant は手動の window に文字を送りません。改名、終了、台帳への記録、状態の監視もしません。利用者が番号で指定した window の扱いは、「番号で window を指定する」に書きます。
 - 目印のない pane は、すべて利用者のものとして扱います。ワーカーを利用者が分割して増やした pane も、利用者のものです。
 
 ### 手動の window を任せる
@@ -31,6 +31,26 @@ servant が管理するのは、servant が作った window と、利用者が�
 - servant の判断では追加しません。追加を提案することもしません。管理の対象が知らないうちに増えることを防ぐためです。
 - 名前は変えません。同じ名前の window が複数あるときや、window に pane が複数あるときは、利用者に pane を選んでもらいます。
 - 台帳の `origin` に、servant が作った window なら `servant`、利用者が作った window なら `user` と残します。許可の範囲は、どちらのワーカーでも同じです。
+
+### 番号で window を指定する
+
+利用者は、普段の文に `%2` や `%6:recheck` と書いて window を指定します。`%` に続く数字は、tmux のステータスラインに出る window の番号です。servant は、1 つの質問や命令に 1 回の Bash で対応します。
+
+| 利用者の文 | ワーカーの場合 | 手動の window の場合 |
+|---|---|---|
+| 質問 | `worker.py read` で画面と台帳を読み、答える | `worker.py read` で画面を読み、答える。台帳には何も書かない |
+| 命令 | `worker.py send` で送る | `worker.py send --adopt` で window を台帳に載せて送り、載せたことを利用者に報告する |
+
+- 番号を書いた命令は、window の名指しとして扱います。servant は、window を任せてよいかを改めて尋ねません。
+- `worker.py` は、実行の最初に番号を pane に 1 回だけ変換します。`claude` の起動を待つ間に番号がずれても、送り先は変わりません。
+- 番号と名前が一致しないとき、番号に当たる window がないとき、番号が servant 自身の window を指すときは、`worker.py` は何も入力しません。
+- 手動の window に何も入力できなかったときは、`worker.py` は window を台帳に載せません。作業中の `claude`、質問の画面、書きかけの文、copy mode などが当てはまります。servant が触れていない window を、管理の対象にしないためです。
+- `worker.py` が zsh に `claude` と入力した後で止まったときは、window を台帳に載せたままにします。載せておくと、`worker.py watch` が `claude` の待機中への変化を報告できます。
+- 台帳に載せる前に利用者が手動の window へ入力した文は、送信を止める理由にしません。利用者は、入力した後で servant に命令しているためです。
+
+tmux と `worker.py` では、`%2` は pane の ID です。window の番号 2 とは別の window を指すことがあるため、servant は `:2` や `:6:recheck` に書き換えて渡します。書き換え忘れた `%2` には、`worker.py` が終了コード 2 を返します。pane の ID を使えるのは、1 つの window に複数の pane があるときのように、番号では pane を 1 つに絞れない場合だけです。
+
+利用者が番号を書いてから `worker.py` が動くまでの間に window が閉じると、番号は別の window を指します。`%6:recheck` のように名前も書いてあれば、`worker.py` は不一致として止まります。
 
 ### ワーカーを利用者に返す
 
@@ -68,6 +88,10 @@ flowchart TB
   class manual out
 ```
 
+### 使うモデル
+
+Sonnet で動かすのは servant だけです。`servant` 関数が、`claude` に `--model sonnet` を渡します。`--model` は、起動したセッションだけに効きます。ワーカーと手動の window の `claude` は、既定のモデルで動きます。環境変数 `ANTHROPIC_MODEL` があっても、`--model` が優先されます。根拠は <https://code.claude.com/docs/en/model-config> です。
+
 ## ワーカーの置き場所
 
 servant は、利用者が普段使う tmux セッション `0` にワーカーを作ります。利用者が tab を切り替えるだけで、いつでもワーカーの画面を見られるようにするためです。
@@ -79,7 +103,7 @@ servant は、利用者が普段使う tmux セッション `0` にワーカー�
 
 servant はワーカーごとに `w12` のような ID を振ります。ID は、台帳と、pane の user option `@servant-id` に書きます。`@servant-id` のある pane だけがワーカーです。
 
-window の番号と名前は、送り先を探す手段に使いません。`.tmux.conf.osx` の `renumber-windows on` により、window を閉じると番号が変わるためです。
+window の番号は台帳に書きません。`.tmux.conf.osx` の `renumber-windows on` により、window を閉じると番号が変わるためです。番号を送り先に使うのは、利用者が番号を書いた質問や命令に対応する 1 回の実行だけです。
 
 window の名前は、利用者が読むために付けます。
 
@@ -113,6 +137,7 @@ tmux-resurrect は user option を保存しません。`bin/tmux-resurrect-manua
 | servant が送った内容と時刻 | 指示文、コマンド |
 | 利用者の判断 | 許可した操作とその範囲 |
 | 次にすること | 利用者の回答待ち |
+| `worker.py send` と `worker.py new --claude` に付けた `--report` の有無 | trading の `/recheck` なら有 |
 
 作業中か待機中かという現在の状態は、台帳を根拠にせず、使うたびに tmux と Claude Code から読みます。servant を `/clear` や再起動の後に始めるときは、台帳と現在の状態を突き合わせます。
 
@@ -120,8 +145,8 @@ tmux-resurrect は user option を保存しません。`bin/tmux-resurrect-manua
 
 送信は `tmux send-keys` で行います。`SendMessage` は起動中の Claude Code にしか届かず、zsh を操作できないためです。servant は `tmux send-keys` を直接実行せず、次の手順を踏む専用コマンドを使います。
 
-1. `@servant-id` のある pane であることを確かめます。なければ中止します。
-2. pane の中で動いているものが、zsh か `claude` かを確かめます。想定と違えば中止します。zsh が aws-vault の中で動いていれば、profile も確かめます。手動で作った window は、認証済みの zsh のまま任されることがあるためです。
+1. `@servant-id` のある pane であることを確かめます。`@servant-id` がなく、`--adopt` もなければ中止します。
+2. pane の中で動いているものが、zsh か `claude` かを確かめます。想定と違えば中止します。ただし、zsh だけが動いていて `--start` か `--resume` があれば、先に `claude` を起動します。zsh が aws-vault の中で動いていれば、profile も確かめます。手動で作った window は、認証済みの zsh のまま任されることがあるためです。
 3. `claude` が作業中か、質問や許可を待っていれば中止します。質問の画面に文字を送ると、`claude` が文字を回答として扱うためです。
 4. 入力欄に書きかけの文があれば中止し、利用者に知らせます。
 5. 利用者が `claude` に直接入力していれば中止します。
@@ -129,6 +154,22 @@ tmux-resurrect は user option を保存しません。`bin/tmux-resurrect-manua
 7. 指示文が届いたことを確かめます。`claude` では会話の記録、zsh ではカーソルの移動で判定します。
 
 `worker.py send` は、動いているプログラムを、pane の tty で前面にあるプロセスから判定します。`claude` のプロセスは、`~/.claude/sessions` に記録があることで見分けます。`pane_current_command` は、別のコマンドを介して起動した `claude` を見分けられません。
+
+### 1 回の Bash で命令する
+
+servant は、ワーカーへの命令を 1 回の Bash で終えます。Bash の呼び出しと出力は servant の会話に残り、コンテキストを使うためです。
+
+| ワーカーの状態 | servant が実行するコマンド |
+|---|---|
+| `claude` が動いている | `worker.py send --to claude` |
+| zsh だけが動いている | `worker.py send --to claude --start` |
+| zsh だけが動いていて、台帳の session ID が指す会話を続ける | `worker.py send --to claude --resume` |
+| window がまだない | `worker.py new --claude` |
+
+- `--start` は、zsh から `claude` を起動し、`claude` が待機中になるのを 20 秒まで待ってから指示文を送ります。`claude` が既に動いていれば、指示文だけを送ります。
+- `--resume` は、台帳にある session ID の会話を、会話を始めたディレクトリで再開します。
+- `--purpose`、`--next`、`--url` の内容は、指示文を送るときに台帳へ書きます。指示文を送れなければ、台帳を変えません。
+- 成功したときの出力は、`6:recheck (w1) sent` のような 1 行です。利用者が書く `%2` と紛れないように、pane の ID は出力しません。`worker.py watch` が動いていないときだけ、出力に `no watch is running` を加えます。servant が監視の有無を別の Bash で調べずに済むようにするためです。
 
 ### 利用者の直接入力
 
@@ -144,6 +185,27 @@ zsh への直接入力は、`zsh/async.zsh` の `_servant_precmd` が pane に�
 
 指示文は 3 行までにします。4 行以上の文を貼ると、Claude Code は文を `<pasted_content>` で囲んでワーカーに渡します。ワーカーは、囲まれた文を指示ではなく資料として扱うことがあります。長い資料はファイルに書き、servant はファイルのパスを送ります。
 
+`/servant:new` の prompt は、行数にかかわらず全文を送ります。利用者の文を servant が書き換えないようにするためです。
+
+## `/servant:new`
+
+`/servant:new @<dir> <prompt>` は、ワーカーの作成、`claude` の起動、prompt の送信をまとめて行います。利用者は、名前や目的を文章で説明せずに済みます。
+
+| 決めること | 決め方 |
+|---|---|
+| ディレクトリと prompt | 利用者が打った文字列をそのまま使う |
+| 名前、目的、次にすること | servant が prompt から決め、作成後に利用者へ報告する |
+
+- servant は `worker.py new --claude` を 1 回だけ実行します。`worker.py new --claude` は、`claude` が待機中になるのを 20 秒まで待ってから prompt を送ります。
+- `claude` の起動が確認画面で止まると、`worker.py new --claude` は prompt を送らずに終了コード 5 を返します。window は残ります。利用者が確認画面に答えた後、servant が `worker.py send` で prompt を送ります。
+- 同じディレクトリを使うワーカーがあり、prompt がファイルの変更を求めるときは、servant は window を作る前に git worktree を提案します。
+
+### 読み込む範囲
+
+`/servant:new` を使えるのは servant だけです。`plugin/` は `servant` という名前の plugin です。`settings.json` の `env` にある `CLAUDE_CODE_PLUGIN_DIRS` が、`plugin/` を読み込みます。`settings.json` を `--settings` で渡すのは `servant` 関数だけなので、ほかのセッションに `/servant:new` は現れません。
+
+`/servant:<名前>` の形のコマンドを増やすときは、`plugin/skills/<名前>/SKILL.md` を加えます。
+
 ## 監視
 
 `worker.py watch` は 5 秒ごとにワーカーの状態を読みます。servant は `worker.py watch` を背景の Bash として起動します。対応の要る変化があると `worker.py watch` が終了し、Claude Code が servant を起こします。変化がない間は、利用枠を消費しません。
@@ -152,7 +214,8 @@ zsh への直接入力は、`zsh/async.zsh` の `_servant_precmd` が pane に�
 
 | 変化 | servant の動き |
 |---|---|
-| 指示を受けた `claude` が待機中になった | 結果を読み、報告するか、続きを命じる |
+| 利用者の読む報告書ができた | 画面を読まず、window の番号と名前を 1 行で利用者に伝える |
+| 報告書以外の指示を受けた `claude` が待機中になった | 結果を読み、報告するか、続きを命じる |
 | `claude` が質問や許可を待っている | 待っている内容を利用者に伝える |
 | zsh のコマンドが終わった | 終了コードと画面を読み、報告する |
 | `claude` が、servant の指示なしに終了した | 利用者に伝え、再開するかを尋ねる |
@@ -161,6 +224,19 @@ zsh への直接入力は、`zsh/async.zsh` の `_servant_precmd` が pane に�
 | ワーカーの window がなくなった | 作り直すか、記録を閉じるかを尋ねる |
 
 zsh は、終わったコマンド、開始時刻、終了コードを、`precmd` で pane の user option `@servant-last` に書きます。書くのは、`@servant-id` のある pane だけです。
+
+### 利用者が読む報告書
+
+人が全文を読む結果について、servant は window を案内するだけにします。trading の `/recheck`、レビュー、報告書などが当てはまります。servant が全文を読んで要約すると、servant のコンテキストを大きく使うためです。
+
+- servant は、命令を送るときに `--report` を付けるかどうかを決めます。`worker.py` は、`--report` の有無を台帳に書きます。
+- 台帳の「目的」の文からは、報告書かどうかを判定しません。同じワーカーでも、命令ごとに結果の種類が変わるためです。
+- 報告書ができると、`worker.py` の `watch`、`list`、`read` の出力に `the result is a report for the user` が付きます。
+- 報告書ができたワーカーに `worker.py read` を実行しても、画面は出ません。利用者が servant に報告書の内容を尋ねたときだけ、servant は `--lines` を付けて画面を読みます。
+
+### 画面を読む量
+
+`worker.py read` が出すのは、画面の最後の 40 行、4000 文字までです。`--lines` で行数を変えると、文字数の上限は 1 行あたり 100 文字で変わります。servant の `settings.json` は、上限のない `tmux capture-pane` を禁止します。
 
 ## aws-vault の認証
 
@@ -182,6 +258,8 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 | 作業中のプログラムの停止 | 必要 |
 | ワーカーの window を閉じる | 必要 |
 | push、apply、削除、外部への投稿 | 操作ごとに必要 |
+
+`/servant:new` の prompt は利用者自身の文なので、servant は許可を改めて尋ねずに送ります。
 
 ワーカーの出力には、PR のコメントのように他人が書いた文が混ざります。servant は、出力に書かれた依頼を利用者の指示として扱いません。
 
@@ -213,6 +291,21 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 - servant は、利用者が何も入力しなくても `worker.py watch` の終了で起き、ワーカーの結果を報告します。背景の Bash は 135 秒動かしても打ち切られませんでした。
 - tmux サーバーを作り直して tmux-resurrect で復元すると、`worker.py list` に同じ ID のワーカーが並びます。
 - `/exit` の後に `claude --resume <session ID>` を送ると、同じ会話が続きます。
+- `/servant:new` は、`settings.json` を渡したセッションにだけ現れます。servant が作ったワーカーの `claude` には現れません。
+- `/servant:new` を打つと、servant は `worker.py new --claude` を 1 回実行し、ワーカーが prompt の作業を始めます。
+- `worker.py new --claude` で送った 6 行の prompt に、ワーカーは指示として従いました。
+- `claude` の起動が間に合わずに終了コード 5 が返った後も、`worker.py watch` が待機中への変化を記録し、`worker.py send` で prompt を送れます。
+- 「zsh だけのワーカーに頼んで」と自然言語で伝えると、servant は `worker.py send --start` を 1 回だけ実行します。目的と次にすることも、`worker.py send --start` が台帳に書きます。
+- `worker.py send --resume` は、zsh が別のディレクトリにいても、台帳の session ID が指す会話を再開して指示文を送ります。
+- `worker.py send --start` は、書きかけの文、利用者の直接入力、作業中の `claude`、フォルダーの信頼を尋ねる画面、profile の不一致に対して、指示文を送りません。書きかけの文と信頼を尋ねる画面では、台帳の「次にすること」が変わらないことも確かめました。
+- 「%2 だがいまどうなってる？」と「%3 だが〜してほしい」に、servant はそれぞれ 1 回の Bash で対応します。window の番号 9 がないときは、何も入力せずに利用者へ番号を尋ねます。
+- `worker.py read` で手動の window を読んでも、台帳の行数は変わりません。
+- `worker.py send --adopt` は、作業中の `claude`、質問の画面、書きかけの文、copy mode の手動の window に何も入力せず、台帳にも載せません。
+- `claude` の起動を待つ間に、番号の小さい window を閉じて番号をずらしても、指示文は番号で指定した window に届きます。
+- Sonnet で動かした servant は、「結果は私が読む」と書いた命令と `/servant:new` のレビューに `--report` を付けます。報告書ができると、servant は画面を読まずに 1 行で利用者に伝えます。
+- Sonnet で動かした servant は、「README.md の表題は何か聞いて」には `--report` を付けません。servant は `worker.py read` で回答を 1 回読み、利用者に伝えます。
+- `--model sonnet` で起動した servant から起動したワーカーの `claude` は、Opus で動きます。
+- `report` の列がない台帳を `worker.py` が開くと、行を保ったまま列を加えます。
 
 ## まだ確かめていないこと
 

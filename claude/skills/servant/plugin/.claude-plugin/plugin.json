@@ -1,0 +1,4 @@
+{
+  "name": "servant",
+  "description": "Commands for the servant session. Only claude/skills/servant/settings.json loads this plugin."
+}
