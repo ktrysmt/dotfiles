@@ -1,6 +1,6 @@
 # servant の設計
 
-この文書は、servant の方針を記録します。実装済みなのは、「導入の順序」の手順 1 から手順 5 までです。専用コマンドは `worker.py`、servant への指示は `SKILL.md`、利用者が打つ `/servant:new` は `plugin/`、起動は `zsh/async.zsh` の `servant` 関数にあります。
+この文書は、servant の方針を記録します。実装済みなのは、「導入の順序」の手順 1 から手順 5 までです。専用コマンドは `worker.py`、servant への指示は `SKILL.md`、利用者が打つ `/servant:new` と `/servant:next` は `plugin/`、起動は `zsh/async.zsh` の `servant` 関数にあります。
 
 Jira を 20 分ごとに巡回していた旧版は廃止しました。`servant.py` と `guard.py` は旧版のファイルで、今はどこからも使いません。Jira との連携は、旧版を引き継がずに新しく設計します。
 
@@ -66,6 +66,7 @@ flowchart TB
   db[("台帳<br>sqlite")]
   worker["ワーカー<br>servant が管理する window"]
   watch["監視スクリプト<br>LLM を使わない"]
+  deliver["自動送信プロセス<br>LLM を使わない"]
   manual["手動の window<br>管理の対象外"]
 
   user -->|会話| servant
@@ -74,6 +75,9 @@ flowchart TB
   cli -->|send-keys| worker
   worker -->|状態| watch
   watch -->|変化があれば起こす| servant
+  user -->|"/servant:next（hook が受け取る）"| cli
+  db --> deliver
+  deliver -->|send-keys| worker
   user -.->|必要なときに直接操作| worker
   user --> manual
   manual -.->|利用者が名指しで任せる| worker
@@ -83,7 +87,7 @@ flowchart TB
   classDef store fill:#5a5240,stroke:#7d7359,color:#e2e8f0
   classDef out fill:#3f3f46,stroke:#63636b,color:#d4d4d8
   class user person
-  class servant,cli,watch,worker core
+  class servant,cli,watch,deliver,worker core
   class db store
   class manual out
 ```
@@ -139,8 +143,10 @@ tmux-resurrect は user option を保存しません。`bin/tmux-resurrect-manua
 | 次にすること。結果の何を確かめるかと、利用者が何を決めるかだけを書く | 利用者の回答待ち |
 | 送信待ちの依頼。1 件を 1 行で `orders` の表に書く | 作業中のワーカーに次に頼む指示文 |
 | `worker.py send` と `worker.py new --claude` に付けた `--report` の有無 | trading の `/recheck` なら有 |
+| `/clear` の前の会話。最後の回答の全文、回答した依頼、session ID、ディレクトリ、会話の記録のパスを `conversations` の表に書く | `/servant:next` の前に終わった作業の回答 |
+| `worker.py deliver` から利用者への知らせ。`notices` の表に書き、`worker.py watch` が出力する | 書きかけの文があるため、依頼を待たせている |
 
-作業中か待機中かという現在の状態は、台帳を根拠にせず、使うたびに tmux と Claude Code から読みます。servant を `/clear` や再起動の後に始めるときは、台帳と現在の状態を突き合わせます。
+作業中か待機中かという現在の状態は、台帳を根拠にせず、使うたびに tmux と Claude Code から読みます。コンテキストの使用率も台帳に書きません。使用率は `claude/statusline-command.sh` が、session ごとに `/tmp/claude-context` のファイルへ書きます。servant を `/clear` や再起動の後に始めるときは、台帳と現在の状態を突き合わせます。
 
 ### 台帳の構造を変える
 
@@ -212,6 +218,7 @@ zsh への直接入力は、`zsh/async.zsh` の `_servant_precmd` が pane に�
 | 依頼を取り下げる | `worker.py drop <依頼の番号>` |
 
 - 依頼は登録した順に送ります。送った依頼と取り下げた依頼は、時刻を書いて表に残します。
+- 依頼を送るのは servant です。servant を介さずに送る依頼は、「自動で送る依頼」に書きます。
 - `worker.py watch` は、依頼を受け取れる状態になったワーカーの報告に `order 12 is waiting` を付けます。依頼は送りません。終わった作業の結果によっては、待っている依頼が不要になるか、利用者の判断が必要になるためです。servant が結果を確かめてから送ります。
 - `--clear` を付けて登録した依頼を送るとき、`worker.py send --queued` は先に `/clear` を送ります。`/clear` はワーカーの会話を消すので、servant が `--clear` を付けるのは、利用者が求めたときだけです。
 - `/clear` だけを 1 件の依頼として登録することはしません。`worker.py watch` は、`/clear` の後の待機中を報告しません。このため、`/clear` の次の依頼が、送られずに残ります。
@@ -219,6 +226,63 @@ zsh への直接入力は、`zsh/async.zsh` の `_servant_precmd` が pane に�
 - `worker.py send --queued` は、文を入力する直前に、依頼がまだ待っているかを確かめます。2 つの `worker.py send --queued` を同時に実行しても、同じ依頼を 2 回送りません。
 - `worker.py queue` の出力には、ワーカーの現在の状態が付きます。`worker.py watch` は、登録の前から待機中のワーカーを報告しません。servant は、出力の状態が待機中なら、続けて依頼を送ります。
 - 手動の window には依頼を登録できません。利用者が手動の window を名指しして後の作業を頼んだとき、servant は `worker.py adopt` で window を台帳に載せてから登録します。
+
+### 自動で送る依頼
+
+次の 2 種類の依頼は、`worker.py deliver` というプロセスが送ります。`/clear` するかどうかの判断に、モデルは関わりません。
+
+| 依頼 | 登録するもの | 依頼の前に送るもの |
+|---|---|---|
+| 利用者が `/servant:next` で頼んだ新しい作業 | `/servant:next` の hook | `/clear` |
+| servant が `worker.py send` で送る作業のうち、ワーカーのコンテキスト使用率が 40% 以上のもの | `worker.py send` | `/handoff`、`/clear`、handoff のファイルを読ませる文 |
+
+`worker.py deliver` は 2 秒ごとにワーカーの状態を読みます。
+
+| ワーカーの状態 | `worker.py deliver` の動き |
+|---|---|
+| `claude` が待機中になって 5 秒たった | 次に送るものを 1 つ送る |
+| `claude` が作業中、質問か許可の待ち、背景のコマンドの実行中 | 待つ |
+| 入力欄に書きかけの文がある、copy mode である | 待つ。30 秒続けば利用者に知らせる |
+| 依頼の登録より後に、利用者がワーカーへ直接入力した | 待って利用者に知らせる。利用者が了承すれば、servant が `worker.py send --queued --after-user-input` で再開する |
+| zsh だけが動いている | `/servant:next` の依頼なら、`claude` を起動して送る |
+
+- 40% は、`claude/statusline-command.sh` が書いた `used_percentage` と比べます。使用率を読めなければ、依頼を今の会話にそのまま送ります。作業中に 40% を超えても、`worker.py` は作業を止めません。
+- `/exit` や `/compact` のように、会話そのものを操作するコマンドには `/handoff` を挟みません。
+- 40% 以上のワーカーに `/handoff` なしで送るオプションは、用意していません。Sonnet で動かした servant が、試験でそのオプションを自分の判断で使い、`/clear` を避けたためです。今の会話で続けたいときは、利用者がワーカーの window に直接入力します。
+- handoff のファイルは `~/.claude/handoffs` に置き、名前に登録の時刻と依頼の番号を入れます。以前のファイルを、今回の handoff と取り違えないためです。`/handoff` がファイルを書かなければ、`/clear` せずに依頼を送り、利用者に知らせます。
+- handoff のファイルを読ませる文と依頼は、別々に送ります。依頼が `/recheck` のようなコマンドのとき、ほかの文と 1 つにまとめるとコマンドとして動かないためです。
+- `worker.py deliver` は、どこまで送ったかを `orders` の `step` の列に書きます。`worker.py deliver` が途中で止まると、`worker.py watch` が起動し直し、続きから送ります。
+- `worker.py deliver` は、自動で送る依頼がなくなると終了します。同時に動くのは 1 つだけです。例外の内容は `~/.local/state/servant/deliver.log` に残ります。
+- 報告書ができたワーカーでも、`/clear` を待ちません。回答の全文を保存し、会話も復元できるようにしているためです。
+
+### 回答の保存と会話の復元
+
+`worker.py` は、ワーカーに `/clear` を送る前に、最後の回答の全文を台帳に保存します。`/clear` の後は、画面にもスクロールバックにも回答が残らないためです。回答を読み取れなければ、`/clear` を送りません。
+
+| 操作 | コマンド |
+|---|---|
+| 最後の回答を読む。長い回答は、先頭の 2000 文字と末尾の 800 文字を出力する | `worker.py answer <ワーカー>` |
+| 保存した回答の一覧を見る | `worker.py answer <ワーカー> --list` |
+| 保存した回答を読む | `worker.py answer --stored <番号>` |
+| 全文を出力する、ファイルに書く | `--full`、`--out <ファイル>` |
+| `/clear` の前の会話を、新しい window で続ける | `worker.py restore <番号> <名前>` |
+
+- 回答は、最後の依頼より後に応答を締めくくった文をすべてつなげたものです。背景のコマンドが後から終わると、`claude` は短い応答を追加します。最後の文だけを保存すると、報告書の本文が失われます。
+- 保存は会話ごとに 1 行です。後の `/clear` は、前の会話の行を書き換えません。
+- 会話の記録が残っていれば、`worker.py restore` は `claude --resume` で会話を続けます。Claude Code は、記録を既定で 30 日後に消します。`claude/hooks/cleanup-short-sessions.sh` は、利用者の入力が 1 回だけの短い会話の記録を消します。
+- 会話の記録がなければ、`worker.py restore` は新しい `claude` を起動し、保存した依頼と回答を読ませます。途中のやり取りは戻りません。
+- 会話の記録に回答が見つからないとき、`worker.py` は使用率のファイルのトークン数も調べます。0 なら、まだ何も話していない会話として扱います。0 でなければ、記録の形式が変わったおそれがあるので `/clear` を送りません。
+
+## `/servant:next`
+
+`/servant:next %2 <prompt>` は、window の番号で指定したワーカーに、新しい作業を空の会話で始めさせます。普段の文で頼んだ作業は、今の会話の続きとして扱います。
+
+- `settings.json` の `UserPromptExpansion` hook が、`worker.py next` を実行します。`worker.py next` は依頼を登録し、`worker.py deliver` を起動します。結果は hook の表示として利用者に見えます。servant のモデルは動きません。
+- `worker.py watch` が動いていないときだけ、`worker.py next` はコマンドを servant に渡します。servant が `worker.py watch` を起動しないと、終わった作業を利用者に知らせられないためです。
+- 目的には prompt の先頭の 60 文字を書きます。servant は、結果を報告するときに目的を書き直します。
+- 手動の window を指定すると、`worker.py next` は window を台帳に載せてから依頼を登録します。番号を書いた命令を、window の名指しとして扱うためです。`claude` も zsh も動いていない手動の window は断ります。
+- `/servant:next` は手で打ち、prompt だけを貼り付けます。コマンドごと貼り付けた文を、Claude Code は普通の文として servant に渡します。このとき servant は、`worker.py queue --clear` で依頼を登録します。
+- `UserPromptSubmit` hook は使いません。`UserPromptSubmit` hook は、ほかのセッションから届いたメッセージでも動くためです。ワーカーの文が、利用者の命令として扱われるおそれがあります。
 
 ## `/servant:new`
 
@@ -247,9 +311,11 @@ zsh への直接入力は、`zsh/async.zsh` の `_servant_precmd` が pane に�
 
 | 変化 | servant の動き |
 |---|---|
-| 利用者の読む報告書ができた | 画面を読まず、window の番号と名前を 1 行で利用者に伝える |
+| 利用者の読む報告書ができた | `worker.py answer` で回答を 1 回読み、5 行以内の要約と window の番号と名前を利用者に伝える |
 | 報告書以外の指示を受けた `claude` が待機中になった | 結果を読み、報告する |
 | 送信待ちの依頼があるワーカーの作業が終わった | 結果を読み、依頼が結果に合っていれば送る。合わなければ利用者に尋ねる |
+| 自動で送る依頼のために `/clear` した | 保存した回答を読み、終わった作業の結果と、次の作業が始まったことを報告する |
+| 自動で送る依頼が、30 秒を超えて待たされている | 理由と window を利用者に伝える |
 | `claude` が質問や許可を待っている | 待っている内容を利用者に伝える |
 | zsh のコマンドが終わった | 終了コードと画面を読み、報告する |
 | `claude` が、servant の指示なしに終了した | 利用者に伝え、再開するかを尋ねる |
@@ -261,13 +327,15 @@ zsh は、終わったコマンド、開始時刻、終了コードを、`precmd
 
 ### 利用者が読む報告書
 
-人が全文を読む結果について、servant は window を案内するだけにします。trading の `/recheck`、レビュー、報告書などが当てはまります。servant が全文を読んで要約すると、servant のコンテキストを大きく使うためです。
+人が全文を読む結果について、servant は 5 行以内の要約と、全文のある場所を伝えます。trading の `/recheck`、レビュー、報告書などが当てはまります。利用者には、window を開いて読む時間がないことが多いためです。
+
+要約の材料は、`worker.py answer` の 1 回の出力だけです。長い報告書は、結論が先頭にあります。`worker.py read` が出す画面の最後の 40 行には、結論が入りません。servant は、報告書のファイルを開くことも、内容を調べ直すこともしません。servant のコンテキストを節約するためです。
 
 - servant は、命令を送るときに `--report` を付けるかどうかを決めます。`worker.py` は、`--report` の有無を台帳に書きます。
 - 台帳の「目的」の文からは、報告書かどうかを判定しません。同じワーカーでも、命令ごとに結果の種類が変わるためです。
 - 報告書ができると、`worker.py` の `watch`、`list`、`read` の出力に `the result is a report for the user` が付きます。
-- 報告書ができたワーカーに `worker.py read` を実行しても、画面は出ません。利用者が servant に報告書の内容を尋ねたときだけ、servant は `--lines` を付けて画面を読みます。
-- 報告書ができたワーカーに送信待ちの依頼があっても、servant は依頼を送りません。次の依頼を送ると、報告書が画面から流れるためです。利用者が読み終えたと伝えた後に送ります。
+- 報告書ができたワーカーに `worker.py read` を実行しても、画面は出ません。`worker.py read` は、代わりに `worker.py answer` を案内します。
+- 報告書ができたワーカーに、servant が送る依頼が待っていても、servant は依頼を送りません。次の依頼を送ると、報告書が画面から流れるためです。利用者が読み終えたと伝えた後に送ります。自動で送る依頼は、回答を保存するので待ちません。
 
 ### 画面を読む量
 
@@ -294,7 +362,7 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 | ワーカーの window を閉じる | 必要 |
 | push、apply、削除、外部への投稿 | 操作ごとに必要 |
 
-`/servant:new` の prompt は利用者自身の文なので、servant は許可を改めて尋ねずに送ります。
+`/servant:new` と `/servant:next` の prompt は利用者自身の文なので、許可を改めて尋ねずに送ります。
 
 送信待ちの依頼に利用者の許可が必要なとき、servant は登録する前に許可を取ります。servant の会話を `/clear` で消すと、許可の記録が会話から失われるためです。登録した依頼は、許可を改めて尋ねずに送ります。
 
@@ -349,6 +417,18 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 - `--clear` を付けた依頼では、ワーカーの `claude` は `/clear` より前の会話を覚えていません。`/clear` と依頼を続けて 6 回送っても、`worker.py watch` は毎回、待機中への変化を報告します。
 - 書きかけの文や利用者の直接入力があるとき、`worker.py send --queued` は `/clear` も依頼も入力しません。依頼は待っている状態で残ります。
 - Sonnet で動かした servant は、「終わったら〜も頼んで」と言われた依頼を登録します。登録した依頼は、ワーカーが終えた作業の結果を読んでから 1 件ずつ送ります。
+- 本番の台帳の複製を `worker.py` が開くと、行を保ったまま `conversations` と `notices` の表を加え、版を 3 にします。版 2 のときの `worker.py watch` は、版 3 の台帳でも動きます。
+- `/servant:next` は、servant のモデルを呼ばずに依頼を登録します。servant の応答中に打った `/servant:next` は、応答が終わると登録されます。複数行の prompt と記号は、原文のままワーカーに届きます。
+- `/servant:next` の依頼は、`claude` の作業中、質問の待ち、背景のコマンドの実行中には待ち、終わると届きます。zsh だけのワーカーと手動の window にも届きます。依頼を受けた `claude` は、前の会話を覚えていません。
+- 書きかけの文と利用者の直接入力があるとき、依頼は待たされ、理由が利用者に届きます。書きかけの文を消すか、servant が `--after-user-input` で再開すると、依頼は届きます。
+- 1 つのワーカーに `/servant:next` を同時に 3 回登録しても、依頼は 1 件ずつ順に届き、回答は会話ごとに残ります。
+- 依頼が待っている間に `worker.py deliver` を強制終了しても、`worker.py watch` が起動し直し、依頼は届きます。
+- しきい値を下げて試すと、`worker.py send` の依頼は `/handoff` と `/clear` の後の新しい会話に届きます。新しい会話は、前の会話で伝えた名前と期限を答えます。`/ping` のようなコマンドの依頼も、コマンドとして動きます。
+- `/handoff` がファイルを書かないときと、同じ名前の古いファイルがあるときに、`/clear` は送られません。
+- 会話の記録から取り出した回答は、Claude Code が Stop hook に渡す `last_assistant_message` と一致します。
+- `worker.py restore` は、会話の記録があるときも、`claude/hooks/cleanup-short-sessions.sh` が記録を消した後も、前の会話の最後の回答を答えられる `claude` を開きます。
+- Sonnet で動かした servant は、報告書ができると `worker.py answer` を 1 回実行します。利用者には、結論、確認の要る点、全文のある window を 3 文で伝えます。
+- Sonnet で動かした servant は、「全文をファイルに」「会話を開き直して」という頼みに、`--out` と `worker.py restore` で応じます。
 - Sonnet で動かした servant は、報告書を書き終えたワーカーに「LAST とだけ答えて」という依頼が登録されていても、利用者が「報告書は読んだ」と伝えるまで「LAST とだけ答えて」を送りません。
 
 ## まだ確かめていないこと
@@ -357,6 +437,8 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 - TOTP のダイアログが出ている間の、ワーカーの状態の見え方
 - aws-vault を介して起動した `claude` の、pane ID による判定
 - `-d 12h` で作った aws-vault の session を、`-d` のない alias が使い回すかどうか
+- 実際に 40% を超えた Opus の会話での `/handoff` と `/clear`。試験は Haiku と低いしきい値で行いました。
+- aws-vault の中の zsh だけが動いているワーカーへの `/servant:next`
 - push のように許可が必要な依頼を登録する前に、Sonnet で動かした servant が許可を取るかどうか
 
 ## 決まっていないこと

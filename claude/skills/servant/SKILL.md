@@ -38,6 +38,9 @@ number in the tmux status line. `<window>` can also be a window of the user's.
 |---|---|
 | `W list [--all] [--json]` | Every open worker with its state read live from tmux and Claude Code, and the orders that wait |
 | `W read <window> [--lines <n>]` | State, record, waiting orders and the last 40 lines on the screen of one window. Changes nothing. For a finished report no screen, unless `--lines` is given |
+| `W answer <worker> [--full\|--out <file>]` | The last answer of the worker's claude, from its start; the middle of a long one is left out. See "Answers and earlier conversations" |
+| `W answer <worker> --list`, `W answer --stored <n> [--full\|--out <file>]` | The answers kept before each `/clear`, and one of them |
+| `W restore <n> <name>` | Continue the conversation of the stored answer `<n>` in a new window |
 | `W show <worker>` | One worker, with its waiting orders in full and its last 20 events |
 | `W new <name> --dir <dir> --purpose <text> [--url <url>] [--next <text>] [--claude [--report]]` | Create a window in the background and record it. With `--claude`, also start Claude Code there and send it the text on standard input |
 | `W adopt <window> --purpose <text> [--url <url>] [--next <text>]` | Start managing a window the user made |
@@ -55,7 +58,9 @@ waiting order, 4 name in use or ambiguous. On 4, show the user the windows that 
 which one they mean, or for `W new`, whether to use another name. `W send` adds 5, 6 and 7,
 and so does `W new --claude`, which has then created the worker: go on with `W send`.
 
-The user can also type `/servant:new @<dir> <prompt>`, which carries its own instructions.
+The user can also type `/servant:new @<dir> <prompt>`, which carries its own instructions, and
+`/servant:next %<number> <prompt>`, which a hook handles without you. See "Orders that go out by
+themselves".
 
 ## A window by its number
 
@@ -127,6 +132,10 @@ material in a file and send its path.
 | 6 | Nothing was typed: the user has typed into that worker since your last send | Read the worker's screen, tell the user what changed, and ask whether you should take over again. Only after a yes, send with `--after-user-input` |
 | 7 | The text was typed, but not submitted or not confirmed | Read the screen before anything else. Never send the same text again unread |
 
+When the context of the worker's claude is 40% full or more, `W send` does not type the text.
+It prints `order <n> goes out by itself: the context is 43% full, /handoff and /clear go
+first`, and that is a success: see "Orders that go out by themselves".
+
 A zsh the user opened before the hooks in `zsh/async.zsh` were loaded does not report what
 the user typed. Read the screen before sending there on your own; an order the user has just
 given needs no look first.
@@ -164,32 +173,86 @@ EOF
 3. Report the result, and which order you sent, in one message.
 
 When the line also says `a report for the user`, send nothing: the next order would push the
-report off the screen. Tell the user that the report is ready and which order waits, and
-send it once they say they have read the report.
+report off the screen. Give the summary, say which order waits, and
+send it once the user says they have read the report. An order that goes out by itself does not
+wait for that: its report is stored.
 
 After exit 5 or 6 the order is still in the queue. After 7 look with `W list`: it is there
 only when the text was not submitted. After 3 no order waits, or another call changed it
 just now.
 
+## Orders that go out by themselves
+
+A process without a model sends these, so that nobody has to judge when to `/clear`. That is
+the user's decision: never send, queue or `/clear` anything for them yourself, and never drop
+one because its worker should keep its conversation. An order about that conversation is fine
+too, since the new one reads the handoff and can search the old transcript. When the user wants
+to go on in the old conversation, they type in the window themselves. Drop such an order only
+when the user withdraws it.
+
+| Where they come from | What goes first |
+|---|---|
+| The user typed `/servant:next %<number> <prompt>`: new work for that worker | The last answer is stored, then `/clear` |
+| Your `W send` or `W send --queued` met a context that is 40% full or more | The last answer is stored, then `/handoff`, `/clear`, and a message that makes the new conversation read the handoff |
+
+They wait while claude works, asks something or has a command in the background, and behind
+the orders that were in the queue before them. `W list` shows them with `goes out by itself`.
+You learn the rest from `W watch`:
+
+| Line | Do |
+|---|---|
+| `claude finished; its answer is stored <n>; /clear is done, and order <m> goes out by itself` | `W answer --stored <n>`, and report that result and that the next work begins. The screen no longer shows it. With `a report for the user`, as in "Reports for the user" |
+| `...; order <m> goes out by itself after that` | Handle the first part as always. Say that the order follows |
+| `order <m> is held, there is unsent text ...`, or another reason | Tell the user what is in the way and in which window. The order goes out once it is gone |
+| `order <m> is held, the user has typed here ...` | Ask whether the order is still to go out. After a yes `W send <worker> --queued --after-user-input`, after a no `W drop <m>` |
+| `order <m> is held, --profile is ...` | Start claude there yourself, with `W send <worker> --to claude --start --profile <profile> </dev/null` |
+| `order <m> is held, claude has ended there` | Ask whether to start it again, with `W send <worker> --to claude --resume </dev/null` |
+| `/handoff wrote no file: order <m> went out without /clear` | Nothing was lost. Mention it to the user once |
+
+`W queue --replace` changes only the text of such an order, and `--report`. `/servant:next` sets
+the purpose from the start of the prompt; write a better one with `W set` when you report.
+
+A message that starts with `/servant:next` and reaches you as pasted text was not taken as a
+command, so the hook did not run. Register the order with `W queue <worker> --to claude --clear`,
+and go on as in "Orders for later".
+
+## Answers and earlier conversations
+
+Before every `/clear` that `W` sends, it stores the last answer uncut, the order it answers, and
+where Claude Code keeps the conversation. If it cannot, it does not send `/clear`.
+
+- `W answer` prints about 3000 characters at most. That is enough for a summary, which is what
+  the user gets unless they ask for more.
+- When the user wants the whole text, write it to a file with `--out <file>` and give the path.
+  Use `--full` only when they want it in this conversation.
+- When the user wants an earlier conversation back, find it with `W answer <worker> --list` and
+  run `W restore <n> <name>`. It opens a new window and leaves the worker alone. The output says
+  when only the last order and answer could be brought back. Two windows then share a directory:
+  see "While working".
+
 ## Reports for the user
 
 Some results are for a human to read whole: a `/recheck` of trading, a review, a written
-report. Your reading them only fills your context. Give `--report` with such an order, in
-`W send` and `W new --claude`. Every order decides anew: without `--report`, its result is
-yours to read and report, as when the user asked for an answer of a few lines.
+report. Give `--report` with such an order, in `W send` and `W new --claude`. Every order
+decides anew: without `--report`, its result is yours to read and report, as when the user
+asked for an answer of a few lines.
 
-When `W watch`, `W list` or `W read` says `a report for the user`, the work is finished.
-Tell the user so in one line with the window's number and name, and nothing else but an
-order that waits:
+When `W watch`, `W list` or `W read` says `a report for the user`, the work is finished. The user
+often has no time to open the window. Run `W answer <worker>` once, or `W answer --stored <n>` when
+the line names one, and write at most 5 lines, in this order:
 
-`6:recheck の報告書ができました。window を開いて読んでください。`
+1. The conclusion.
+2. Anything with a deadline, and what the user has to decide.
+3. Where the whole report is: `全文は 6:recheck の window にあります。`, or after a `/clear`
+   `全文は保存した回答 3 にあります。`
 
-When the line has a status other than 0, say the status in it.
+Take the summary only from that output. Do not open the files the worker wrote, investigate,
+check or comment on the report. When the summary needs a part that was left out, say so instead
+of reading on. For `the command ended with status <n>` there is no answer to read: say in one
+line that the output is ready, in which window, and the status when it is not 0.
 
-Do not read the screen, the files the worker wrote or its transcript, and do not
-summarize, check or comment on the report. Read it only when the user asks you to, with
-`W read <worker> --lines 40`. When the user says that a result is theirs to read and the
-order went out without `--report`, run `W set <worker> --report`.
+When the user says that a result is theirs to read and the order went out without `--report`, run
+`W set <worker> --report`.
 
 ## Watching
 
@@ -203,8 +266,9 @@ When it wakes you:
 
 | Line | Do |
 |---|---|
-| any line with `a report for the user` | See "Reports for the user": one line to the user, no reading |
+| any line with `a report for the user` | See "Reports for the user" |
 | any line with `order <n> is waiting` | See "Orders for later" |
+| any line with `by itself`, `is held` or `/handoff` | See "Orders that go out by themselves" |
 | `claude idle` | `W read` once, then report the result |
 | `claude waiting: ...` | Tell the user what is asked and in which window. The user answers there |
 | `claude is idle, and a background command ...` | As for `claude idle`; it may continue by itself |

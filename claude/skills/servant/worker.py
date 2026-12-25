@@ -10,9 +10,13 @@ number in the status line, or by its own name. The number is turned into a pane 
 call and never stored: `renumber-windows on` shifts it when a window closes.
 
 The ledger (~/.local/state/servant/servant.db) keeps what tmux and Claude Code do
-not know: purpose, URL, next step, orders waiting to be sent, history. The current state is
-read from tmux, ps and Claude Code's session files on every call; the ledger has only what
-`watch` last saw.
+not know: purpose, URL, next step, orders waiting to be sent, the last answer of every
+conversation that /clear ended, history. The current state is read from tmux, ps and Claude
+Code's session files on every call; the ledger has only what `watch` last saw.
+
+Some orders go out by themselves: `deliver`, a process without a model, types them when the
+worker is ready. They come from /servant:next, whose hook runs `next`, and from `send` to a
+claude whose context is full to HANDOFF_PERCENT.
 
 Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window or
 waiting order, 4 name in use or ambiguous. `send` and `new --claude` only: 5 the text was not
@@ -23,6 +27,7 @@ may have started claude; the same `send` can be run again.
 import argparse
 import contextlib
 import fcntl
+import io
 import json
 import os
 import re
@@ -31,6 +36,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 import unicodedata
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +44,8 @@ from pathlib import Path
 STATE = Path(os.environ.get("SERVANT_STATE_DIR") or Path.home() / ".local/state/servant")
 DB = STATE / "servant.db"
 SESSIONS = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+HANDOFFS = Path(os.environ.get("SERVANT_HANDOFF_DIR") or SESSIONS.parent / "handoffs")
+CONTEXT = Path(os.environ.get("CLAUDE_CONTEXT_DIR") or "/tmp/claude-context")  # written by claude/statusline-command.sh
 TMUX_SESSION = os.environ.get("SERVANT_TMUX_SESSION") or "0"
 NAME_WIDTH = 12
 SEP = "\x1f"
@@ -51,6 +59,14 @@ FREE = ("claude idle", "claude shell", "zsh")  # the states of a worker that can
 REPORT = "; the result is a report for the user"
 READ_LINES, LINE_CHARS = 40, 100  # `read` prints at most this many lines, and this many characters per line on average
 COMMAND_LIMIT = 500  # characters of a command that _servant_preexec in zsh/async.zsh keeps
+HANDOFF_PERCENT = float(os.environ.get("SERVANT_HANDOFF_PERCENT") or 40)  # of the context window
+SETTLED_SECONDS = 5  # claude is idle for up to 2 seconds between two turns
+HELD_SECONDS = 30  # what keeps an order back for less, such as a text being typed, is not news
+ANSWER_HEAD, ANSWER_TAIL = 2000, 800  # characters of a longer answer that `answer` prints
+CLEAR = re.compile(r"/(clear|new|reset)(\s|$)")
+# Commands about the session itself. Any other text is work, which a full context hands off.
+ABOUT_SESSION = re.compile(r"/(clear|new|reset|exit|quit|compact|context|handoff|model|effort|fast|resume|continue|rewind"
+                           r"|branch|rename|export|copy|usage|cost|status|config|permissions|mcp|hooks|plugin|login|logout)(\s|$)")
 
 
 def first_tables(con):
@@ -100,16 +116,56 @@ def orders_table(con):
         )""")
 
 
+def conversations_table(con):
+    con.execute("""
+        CREATE TABLE conversations (  -- what is kept of a claude conversation before /clear ends it
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          worker_id INTEGER NOT NULL REFERENCES workers(id),
+          session_id TEXT NOT NULL UNIQUE,
+          dir TEXT NOT NULL,         -- claude --resume finds the conversation only from here
+          transcript TEXT NOT NULL,  -- Claude Code deletes the file some day
+          purpose TEXT NOT NULL,
+          asked TEXT NOT NULL,   -- the last order, by the servant or the user
+          answer TEXT NOT NULL,  -- the whole answer to it
+          saved_at TEXT NOT NULL
+        )""")
+    con.execute("""
+        CREATE TABLE notices (  -- what `deliver` has to tell; `watch` prints it
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          worker_id INTEGER NOT NULL REFERENCES workers(id),
+          at TEXT NOT NULL,
+          body TEXT NOT NULL,
+          told_at TEXT
+        )""")
+    for column in (
+            "auto INTEGER NOT NULL DEFAULT 0",     # 1: `deliver` sends it, not the servant
+            "handoff INTEGER NOT NULL DEFAULT 0",  # 1: /handoff and /clear go first, and the new conversation reads the handoff
+            "step TEXT NOT NULL DEFAULT ''",       # what `deliver` typed last for it: handoff, cleared or loaded
+            "conversation_id INTEGER",             # the one that ended for it
+            "asked_at TEXT",                       # what the user typed into the worker before this does not hold it back
+            "held TEXT NOT NULL DEFAULT ''",       # why it has not gone out, once the user has to know
+            "changes TEXT NOT NULL DEFAULT '{}'",  # for the record, when the order is sent
+    ):
+        con.execute(f"ALTER TABLE orders ADD COLUMN {column}")
+
+
 # PRAGMA user_version of a ledger is the number of these steps it has had. To change the
 # schema, append a step, and never edit one that a ledger may have had. A step only adds
 # tables, and columns that are nullable or have a default: every row stays, and a `watch`
 # still running the worker.py from before the change goes on working.
-MIGRATIONS = (first_tables, orders_table)
+MIGRATIONS = (first_tables, orders_table, conversations_table)
+
+
+class Died(SystemExit):
+    """The end of a command by an error. `deliver` catches it and goes on."""
+    def __init__(self, msg, code):
+        super().__init__(code)
+        self.msg = msg
 
 
 def die(msg, code=1):
     print(f"worker: {msg}", file=sys.stderr)
-    sys.exit(code)
+    raise Died(msg, code)
 
 
 def now(precision="seconds"):
@@ -156,15 +212,25 @@ def log(con, wid, kind, body=""):
 
 
 def waiting(con, wid):
-    """The orders in the worker's queue, the next one first."""
+    """The orders in the worker's queue, the next one first.
+
+    One with a handoff was given to a worker that was free for it: it comes before the
+    orders that were waiting then.
+    """
     return con.execute("SELECT * FROM orders WHERE worker_id = ? AND sent_at IS NULL AND dropped_at IS NULL "
-                       "ORDER BY id", (wid,)).fetchall()
+                       "ORDER BY handoff DESC, id", (wid,)).fetchall()
 
 
 def order_line(o, limit=100):
     text = " ".join(o["body"].split())
-    return (f"order {o['id']}" + (" for zsh" if o["target"] == "zsh" else "") + (", /clear first" if o["clear"] else "")
+    return (f"order {o['id']}" + (" for zsh" if o["target"] == "zsh" else "")
+            + (", /handoff and /clear first" if o["handoff"] else ", /clear first" if o["clear"] else "")
+            + (", goes out by itself" if o["auto"] else "") + (f", held: {o['held']}" if o["held"] else "")
             + f": {text[:limit]}" + (" (cut)" if len(text) > limit else ""))
+
+
+def notify(con, wid, body):
+    con.execute("INSERT INTO notices (worker_id, at, body) VALUES (?, ?, ?)", (wid, now(), body))
 
 
 def drop(con, o):
@@ -439,55 +505,138 @@ def zsh_input(pane):
     return None
 
 
-def human_inputs(session_id):
-    """[(time, text)] of what was typed into a claude session, by the user or by `send`.
-
-    Claude Code records both alike; only the text tells them apart.
-    """
-    found = []
+def transcript(session_id):
+    """(path, record) of every line that Claude Code keeps of a session's main conversation."""
     for path in SESSIONS.parent.glob(f"projects/*/{session_id}.jsonl"):
         for line in path.read_text(errors="replace").splitlines():
             try:
                 r = json.loads(line)
-                if r.get("isSidechain") or not r.get("timestamp"):
-                    continue
-                at = datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00"))
-                queued = r.get("attachment") or {}
-                if r.get("type") == "user":
-                    text, origin = r["message"]["content"], r.get("origin")
-                elif queued.get("type") == "queued_command":  # typed while claude was busy
-                    text, origin = queued["prompt"], queued.get("origin")
-                elif r.get("subtype") == "local_command":  # /model, /context and the like
-                    text, origin = r["content"], None
-                else:
-                    continue
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except ValueError:
                 continue
-            if isinstance(text, list):
-                text = "\n".join(b.get("text", "") for b in text if isinstance(b, dict))
-            # A paste of more than a few lines is recorded inside these marks.
-            text = re.sub(r'</?pasted_content id="[^"]*">', "", str(text))
-            command = re.search(r"<command-name>(.*?)</command-name>", text, re.S)
-            shell = re.match(r"<bash-input>(.*?)</bash-input>", text, re.S)
-            if command:
-                args = re.search(r"<command-args>(.*?)</command-args>", text, re.S)
-                text = f"{command[1]} {args[1] if args else ''}".strip()
-            elif shell:
-                text = "!" + shell[1]
-            elif (origin or {}).get("kind") != "human":
-                continue
-            found.append((at, text))
+            if isinstance(r, dict) and not r.get("isSidechain"):
+                yield path, r
+
+
+def typed(r):
+    """The text of a transcript record if it was typed, by the user or by `send`, or None.
+
+    Claude Code records both alike; only the text tells them apart.
+    """
+    try:
+        queued = r.get("attachment") or {}
+        if r.get("type") == "user":
+            text, origin = r["message"]["content"], r.get("origin")
+        elif queued.get("type") == "queued_command":  # typed while claude was busy
+            text, origin = queued["prompt"], queued.get("origin")
+        elif r.get("subtype") == "local_command":  # /model, /context and the like
+            text, origin = r["content"], None
+        else:
+            return None
+        if isinstance(text, list):
+            text = "\n".join(b.get("text", "") for b in text if isinstance(b, dict))
+        text = unmarked(str(text))
+        command = re.search(r"<command-name>(.*?)</command-name>", text, re.S)
+        shell = re.match(r"<bash-input>(.*?)</bash-input>", text, re.S)
+        if command:
+            args = re.search(r"<command-args>(.*?)</command-args>", text, re.S)
+            return f"{command[1]} {args[1] if args else ''}".strip()
+        if shell:
+            return "!" + shell[1]
+        return text if (origin or {}).get("kind") == "human" else None
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def unmarked(text):
+    """Without the marks that Claude Code puts around a paste of more than a few lines."""
+    return re.sub(r'</?pasted_content id="[^"]*">', "", text)
+
+
+def human_inputs(session_id):
+    """[(time, text)] of what was typed into a claude session."""
+    found = []
+    for _, r in transcript(session_id):
+        if r.get("timestamp") and (text := typed(r)) is not None:
+            with contextlib.suppress(ValueError, AttributeError):
+                found.append((datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")), text))
     return found
 
 
-def user_input(con, wid, pane, session):
-    """What the user typed into the worker since our last send: they may have changed the plan.
+def last_answer(session_id, whole=False):
+    """(transcript path, order, answer) of the last order that claude answered, or None.
+
+    The answer is every text that ended a turn since the order: a background job that ends
+    later starts a turn of its own, whose text is often only a remark. Without such a text,
+    as after Esc, it is the last text there is, or None with `whole`.
+    """
+    order, asked, ends, answered, latest = None, None, {}, None, None
+    for path, r in transcript(session_id):
+        if (text := typed(r)) is not None:
+            order = text
+            continue
+        try:
+            if r.get("type") != "assistant":
+                continue
+            m = r["message"]
+            text = "\n\n".join(b["text"] for b in m["content"] if b.get("type") == "text").strip()
+            ended = m.get("stop_reason") not in (None, "tool_use", "pause_turn")
+        except (KeyError, TypeError, AttributeError):
+            continue
+        if not text:
+            continue
+        if order is not None:
+            asked, ends, order = order, {}, None
+        latest = (path, asked or "", text)
+        if ended:  # one record per block: a message may have several
+            ends[m.get("id")] = "\n\n".join(filter(None, (ends.get(m.get("id")), text)))
+            answered = (path, asked or "", "\n\n".join(ends.values()))
+    return answered or (None if whole else latest)
+
+
+def usage(session_id):
+    """(percent, tokens) of the context window that the conversation fills, or None.
+
+    From the status line, the only place where Claude Code tells the size of the window.
+    """
+    try:
+        percent, tokens = (CONTEXT / session_id).read_text().split()
+        return float(percent), int(tokens)
+    except (OSError, ValueError):
+        return None
+
+
+def leave(session):
+    """What to keep of the conversation that /clear is about to end: last_answer(), or None
+    when nothing was said in it. Dies when something was said that cannot be read."""
+    found = last_answer(session["sessionId"])
+    # A second source, so that a new transcript format does not pass for an empty conversation.
+    if not found and (not wait_for(lambda: usage(session["sessionId"]), 5) or usage(session["sessionId"])[1]):
+        die("nothing typed, the last answer cannot be read, and /clear would lose it", NOT_READY)
+    return found
+
+
+def keep(con, wid, session, found):
+    """Write what leave() found to the ledger; return the number of the conversation."""
+    path, asked, answer = found
+    purpose = con.execute("SELECT purpose FROM workers WHERE id = ?", (wid,)).fetchone()[0]
+    # The same conversation comes here again when it was restored and went on.
+    return con.execute(
+        "INSERT INTO conversations (worker_id, session_id, dir, transcript, purpose, asked, answer, saved_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET worker_id = excluded.worker_id, "
+        "dir = excluded.dir, transcript = excluded.transcript, purpose = excluded.purpose, asked = excluded.asked, "
+        "answer = excluded.answer, saved_at = excluded.saved_at RETURNING id",
+        (wid, session["sessionId"], session.get("cwd") or "", str(path), purpose, asked, answer, now())).fetchall()[0][0]
+
+
+def user_input(con, wid, pane, session, after=None):
+    """What the user typed into the worker since our last send, or since the time `after` if
+    that is later: they may have changed the plan.
 
     For zsh only the last command is known, which is enough: ours would be the last.
     """
     last = con.execute("SELECT at, kind, body FROM events WHERE worker_id = ? AND kind IN "
                        "('created', 'adopted', 'sent-claude', 'sent-zsh') ORDER BY id DESC LIMIT 1", (wid,)).fetchone()
-    since = datetime.fromisoformat(last["at"])
+    since = max(datetime.fromisoformat(t) for t in (last["at"], after) if t)
     if session:
         ours = squash(last["body"]) if last["kind"] == "sent-claude" else None
         return [t for at, t in human_inputs(session["sessionId"]) if at >= since and squash(t) != ours]
@@ -512,16 +661,39 @@ def wait_for(check, seconds):
     return ok
 
 
+def running(name):
+    """Whether `watch` or `deliver` runs."""
+    with open(STATE / f"{name}.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+
+
+def alone(lock, seconds):
+    """Take the lock of the only `watch` or `deliver`; False when another one keeps it."""
+    def take():
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+    return wait_for(take, seconds)
+
+
+def start_deliver():
+    """Start `deliver` in a session of its own, so that it outlives this command, the hook
+    and the servant. A second one ends by itself."""
+    with open(STATE / "deliver.log", "a") as out:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "deliver"], stdin=subprocess.DEVNULL,
+                         stdout=out, stderr=out, start_new_session=True)
+
+
 def done(msg):
     """The one line that a command giving work to a worker prints. The servant reads it
     instead of looking for a running `watch` itself."""
-    with open(STATE / "watch.lock", "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            msg += ", no watch is running"
-        except BlockingIOError:
-            pass
-    print(msg, flush=True)
+    print(msg + ("" if running("watch") else ", no watch is running"), flush=True)
 
 
 def given(a, *keys):
@@ -543,11 +715,15 @@ def read_text(to, optional=False):
         if optional:
             return ""
         die("give the text on standard input", 2)
+    check_text(to, text)
+    return text
+
+
+def check_text(to, text):
     if any(not c.isprintable() and c not in "\n\t" for c in text):
         die("the text has control characters", 2)
     if to == "claude" and text.startswith("!"):
         die("a leading ! switches claude to its shell mode; send commands to zsh", 2)
-    return text
 
 
 def cmd_send(a):
@@ -560,11 +736,13 @@ def cmd_send(a):
     text, changes = "" if a.queued else read_text(a.to, optional=start), given(a, "purpose", "url", "next")
     with ledger() as con:
         window = aim(con, a.worker)
+        queue = waiting(con, worker_id(window))
         if a.queued:
-            queue = waiting(con, worker_id(window))
             if not queue:
                 die(f"no order is waiting for {label(window)}", 3)
             order = queue[0]
+        elif text and queue and queue[0]["auto"]:
+            die(f"{label(window)}: nothing typed, order {queue[0]['id']} goes out there first, by itself", NOT_READY)
     to = order["target"] if order else a.to
     if a.to not in (None, to) or (start and to != "claude"):
         die(f"order {order['id']} is for {to}", 2)
@@ -578,8 +756,18 @@ def cmd_send(a):
     how = {"profile": a.profile, "after_user_input": a.after_user_input, "purpose": a.adopt}
     if start:
         window = start_claude(window, a.resume, **how)
+    if order and order["auto"]:
+        with ledger() as con:
+            if a.after_user_input:
+                con.execute("UPDATE orders SET asked_at = ? WHERE id = ?", (now("milliseconds"), order["id"]))
+            record(con, worker_id(window), given(a, "purpose", "url", "next"))
+        start_deliver()
+        return done(f"{label(window)} order {order['id']} goes out by itself")
+    if (to == "claude" and text and not (order and order["clear"])
+            and not ABOUT_SESSION.match(text) and (handed := hand_off(window, text, changes, order, **how))):
+        return done(handed)
     if order and order["clear"]:
-        window = send(window["pane_id"], "/clear", "claude", order=order, prepares=True, **how)
+        window = send(window["pane_id"], "/clear", "claude", order=order, step="", **how)
         await_claude(window, "claude has not finished /clear")
     if text:
         window = send(window["pane_id"], text, to, changes=changes, order=order, **how)
@@ -588,6 +776,42 @@ def cmd_send(a):
             record(con, worker_id(window), changes)
     done(label(window) + (" adopted," if adopting and worker_id(window) is not None else "")
          + (f" order {order['id']} sent" if order else " sent" if text else " claude runs, no text sent"))
+
+
+def hand_off(window, text, changes, order, purpose=None, **how):
+    """When the context of claude is full to HANDOFF_PERCENT, leave the order to `deliver`:
+    /handoff, /clear, and the order in a conversation that has read the handoff. Return the
+    line to print, or None when the text can be sent as it is."""
+    _, session, _ = foreground(window, processes())
+    used = usage(session["sessionId"]) if session else None
+    if not used or used[0] < HANDOFF_PERCENT:
+        return None
+    with ledger() as con:
+        window = pane_of(window["pane_id"])
+        examine(con, window, "claude", **how)
+        adopted, wid = "", worker_id(window)
+        if wid is None:
+            wid, adopted = adopt(con, window, purpose), " adopted,"
+        about = {k: v for k, v in changes.items() if k != "report"}
+        if order:
+            number = order["id"]
+            con.execute("UPDATE orders SET auto = 1, handoff = 1, report = ?, asked_at = ?, changes = ? WHERE id = ?",
+                        (changes["report"], now("milliseconds"), json.dumps(about), number))
+        else:
+            number = add_order(con, wid, text, "handoff", changes["report"], about)
+    start_deliver()
+    return (f"{label(window)}{adopted} order {number} goes out by itself: the context is {used[0]:.0f}% full, "
+            "/handoff and /clear go first")
+
+
+def add_order(con, wid, text, first, report=0, changes=None):
+    """An order that `deliver` sends to claude after what goes `first`, handoff or clear."""
+    number = con.execute(
+        f"INSERT INTO orders (worker_id, target, body, auto, {first}, report, created_at, asked_at, changes) "
+        "VALUES (?, 'claude', ?, 1, 1, ?, ?, ?, ?)",
+        (wid, text, report, now(), now("milliseconds"), json.dumps(changes or {}))).lastrowid
+    log(con, wid, "order-queued", f"order {number}: {text}")
+    return number
 
 
 def start_claude(window, resume=False, **how):
@@ -603,7 +827,7 @@ def start_claude(window, resume=False, **how):
                 r = con.execute("SELECT * FROM workers WHERE id = ?", (worker_id(window),)).fetchone()
             # Claude Code finds a conversation only from its own directory.
             old, directory = (r["claude_session"], r["claude_dir"]) if r else (None, None)
-            if not old or not any(SESSIONS.parent.glob(f"projects/*/{old}.jsonl")):
+            if not old or not resumable(old):
                 die(f"{label(window)}: nothing typed, there is no conversation to resume", NOT_READY)
             command = f"claude --resume {old}"
             if directory and directory != window["pane_current_path"]:
@@ -611,6 +835,12 @@ def start_claude(window, resume=False, **how):
         window = send(window["pane_id"], command, "zsh", **how)
     await_claude(window, "claude has not finished starting")
     return window
+
+
+def resumable(session_id):
+    """Whether claude --resume still finds something. The file alone does not tell: Claude Code
+    writes a last line into it after claude/hooks/cleanup-short-sessions.sh has deleted it."""
+    return any(r.get("type") == "user" for _, r in transcript(session_id))
 
 
 def await_claude(window, otherwise):
@@ -625,13 +855,50 @@ def await_claude(window, otherwise):
             see(con, wid, None)  # idle because nothing was asked yet: not news for `watch`
 
 
-def send(pane, text, to, profile=None, after_user_input=False, purpose=None, changes=None, order=None, prepares=False):
+def examine(con, window, to, profile=None, after_user_input=False, after=None):
+    """Die unless the program `to` in the window is ready for a text and the user has not typed
+    there since our last send, or since `after`. Return the claude session, if it is one."""
+    pane, wid = window["pane_id"], worker_id(window)
+
+    def refuse(why):
+        die(f"{label(window)}: nothing typed, {why}", NOT_READY)
+
+    # Keys sent to a pane in copy mode go to copy mode; synchronized panes all get them.
+    if tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}#{pane_synchronized}") != "00":
+        refuse("the pane is in copy mode or synchronized with others")
+    front = foreground(window, processes())
+    if front[0] != to:  # a new zsh runs mise and others for a moment
+        time.sleep(2)
+        front = foreground(window, processes())
+    kind, session, vault = front
+    if kind != to:
+        refuse(f"{kind} is running there, not {to}")
+    if to == "zsh" and (vault or profile):
+        words = vault.split(" -- ")[0].split() if vault else []
+        if not profile or profile not in words:
+            refuse(f"--profile is {profile or 'not given'}, but zsh runs in: {vault or 'no aws-vault'}")
+    if session and session.get("status") not in AT_PROMPT:
+        refuse(f"claude is {session.get('status')}")
+    draft = (claude_input if to == "claude" else zsh_input)(pane)
+    if draft is None:
+        refuse(f"the input line of {to} is not on the screen")
+    if draft:
+        refuse(f"there is unsent text in the input line: {draft[:80]}")
+    # Before the adoption, everything there was typed by the user, who then gave this order.
+    if wid is not None and not after_user_input and (typed_there := user_input(con, wid, window, session, after)):
+        die(f"{label(window)}: nothing typed, the user has typed here since the last {'order' if after else 'send'}:\n"
+            + "\n".join("  " + " ".join(t.split())[:100] for t in typed_there[-5:]), USER_TYPED)
+    return session
+
+
+def send(pane, text, to, purpose=None, changes=None, order=None, step=None, **how):
     """Type the text into the pane with this ID and submit it; return the pane as it is now.
 
     `changes` to the record are kept only when the text is submitted. A window of the
     user's is adopted, with `purpose`, when something is typed into it and not before: one
-    that is refused stays as it was. `order` is the waiting order the text comes from, or
-    with `prepares` the one it prepares for; the order leaves the queue with its own text.
+    that is refused stays as it was. `order` is the waiting order the text comes from; it
+    leaves the queue with its own text. With `step` the text only prepares for the order; one
+    that `deliver` sends remembers the step. The last answer is kept before /clear or /handoff.
     """
     read = claude_input if to == "claude" else zsh_input
 
@@ -640,40 +907,15 @@ def send(pane, text, to, profile=None, after_user_input=False, purpose=None, cha
         window = pane_of(pane)
         sync_names(con, worker_panes())
         wid = worker_id(window)
-        if wid is not None and not con.execute(
-                "SELECT 1 FROM workers WHERE id = ? AND finished_at IS NULL", (wid,)).fetchone():
+        r = con.execute("SELECT * FROM workers WHERE id = ? AND finished_at IS NULL", (wid,)).fetchone()
+        if wid is not None and not r:
             die(f"{label(window)} has no open record", 3)
-
-        def refuse(why):
-            die(f"{label(window)}: nothing typed, {why}", NOT_READY)
-
         if order and con.execute("SELECT * FROM orders WHERE id = ?", (order["id"],)).fetchone() != order:
             die(f"{label(window)}: nothing typed, order {order['id']} was sent, dropped or replaced meanwhile", 3)
-        # Keys sent to a pane in copy mode go to copy mode; synchronized panes all get them.
-        if tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}#{pane_synchronized}") != "00":
-            refuse("the pane is in copy mode or synchronized with others")
-        front = foreground(window, processes())
-        if front[0] != to:  # a new zsh runs mise and others for a moment
-            time.sleep(2)
-            front = foreground(window, processes())
-        kind, session, vault = front
-        if kind != to:
-            refuse(f"{kind} is running there, not {to}")
-        if to == "zsh" and (vault or profile):
-            words = vault.split(" -- ")[0].split() if vault else []
-            if not profile or profile not in words:
-                refuse(f"--profile is {profile or 'not given'}, but zsh runs in: {vault or 'no aws-vault'}")
-        if session and session.get("status") not in AT_PROMPT:
-            refuse(f"claude is {session.get('status')}")
-        draft = read(pane)
-        if draft is None:
-            refuse(f"the input line of {to} is not on the screen")
-        if draft:
-            refuse(f"there is unsent text in the input line: {draft[:80]}")
-        # Before the adoption, everything there was typed by the user, who then gave this order.
-        if wid is not None and not after_user_input and (typed := user_input(con, wid, window, session)):
-            die(f"{label(window)}: nothing typed, the user has typed here since the last send:\n"
-                + "\n".join("  " + " ".join(t.split())[:100] for t in typed[-5:]), USER_TYPED)
+        session = examine(con, window, to, **how)
+        # After /handoff its report is the last answer: the one before it is kept already.
+        ends = to == "claude" and (step == "handoff" or (CLEAR.match(text) and not (order and order["step"] == "handoff")))
+        left = leave(session) if ends else None
 
         buffer = f"servant-{pane[1:]}"
         tmux("load-buffer", "-b", buffer, "-", stdin=text)
@@ -692,8 +934,18 @@ def send(pane, text, to, profile=None, after_user_input=False, purpose=None, cha
         if submitted:
             record(con, wid, changes or {})
             log(con, wid, f"sent-{to}", text)
-            if order and not prepares:
-                con.execute("UPDATE orders SET sent_at = ? WHERE id = ?", (now(), order["id"]))
+            kept = keep(con, wid, session, left) if left else None
+            if kept:
+                log(con, wid, "answer-kept", f"stored {kept}, session {session['sessionId']}")
+            if order and step is None:
+                con.execute("UPDATE orders SET sent_at = ?, held = '' WHERE id = ?", (now(), order["id"]))
+            elif order and order["auto"]:
+                con.execute("UPDATE orders SET step = ?, held = '', conversation_id = coalesce(?, conversation_id) "
+                            "WHERE id = ?", (step, kept, order["id"]))
+                # `watch` has not told the end of this work, and will not see it any more.
+                if step == "cleared" and kept and r["seen"] != "claude idle":
+                    notify(con, wid, f"claude finished{REPORT if r['report'] else ''}; its answer is stored {kept}; "
+                                     f"/clear is done, and order {order['id']} goes out by itself")
             see(con, wid, SENT if to == "zsh" else "claude busy")
             sent = datetime.fromisoformat(now())
             tmux("send-keys", "-t", pane, "Enter")
@@ -723,6 +975,137 @@ def send(pane, text, to, profile=None, after_user_input=False, purpose=None, cha
     return window
 
 
+def advance(wid):
+    """Type what comes next for the first order in the worker's queue, if that goes out by
+    itself and claude is ready. No model takes part: what is typed depends only on the order,
+    its last step and the state of the worker. Dies when something is in the way."""
+    fresh = False  # claude started or was cleared a moment ago, and has nothing to go on with
+    while True:
+        with ledger() as con:
+            r = con.execute("SELECT * FROM workers WHERE id = ?", (wid,)).fetchone()
+            pane, queue = worker_panes().get(wid), waiting(con, wid)
+            if not pane or not queue or not queue[0]["auto"]:
+                return
+            o = queue[0]
+            kept = con.execute("SELECT * FROM conversations WHERE id = ?", (o["conversation_id"],)).fetchone()
+        kind, session, _ = foreground(pane, processes())
+        how = {"after": o["asked_at"]}
+
+        def type_in(text, step=None, **more):
+            return send(pane["pane_id"], text, "claude", order=o, step=step, **how, **more)
+
+        if kind == "zsh":
+            if o["step"] or o["handoff"]:
+                die(f"{label(pane)}: nothing typed, claude has ended there", NOT_READY)
+            command = last_command(pane)
+            window = start_claude(pane, **how)
+            with ledger() as con:
+                con.execute("UPDATE orders SET step = 'cleared' WHERE id = ?", (o["id"],))
+                if (r["seen"] == SENT or (r["seen"] or "").startswith("running")) and command:
+                    notify(con, wid, f"the command ended with status {command[2]}{REPORT if r['report'] else ''}; "
+                                     f"after it, claude started for order {o['id']}")
+            fresh = bool(window)
+            continue
+        if kind != "claude" or session.get("status") != "idle":
+            return  # busy, waiting for the user, a background command still runs, or claude is starting
+        if not fresh and time.time() - session.get("statusUpdatedAt", 0) / 1000 < SETTLED_SECONDS:
+            return
+        fresh = False
+        if o["handoff"] and not o["step"]:
+            HANDOFFS.mkdir(parents=True, exist_ok=True)
+            # Without the note /handoff writes nothing when every task is done.
+            type_in(f"/handoff --out {brief(o)} Write the file even when no task is open: this conversation "
+                    "ends now, and the next order goes on from the file alone.", "handoff")
+            return
+        if o["step"] == "handoff" and not written(o):
+            with ledger() as con:
+                con.execute("UPDATE orders SET step = 'loaded' WHERE id = ?", (o["id"],))
+                notify(con, wid, f"/handoff wrote no file: order {o['id']} went out without /clear")
+            continue
+        if o["step"] in ("", "handoff"):
+            await_claude(type_in("/clear", "cleared"), "claude has not finished /clear")
+            fresh = True
+            continue
+        if o["step"] == "cleared" and kept and kept["session_id"] == session["sessionId"]:
+            die(f"{label(pane)}: nothing typed, /clear had no effect", UNSURE)
+        if o["step"] == "cleared" and o["handoff"]:
+            type_in(f"Read {brief(o)}: the handoff of the conversation before this one, whose work goes on here.\n"
+                    + (f"What it lacks may be in the transcript {kept['transcript']}: search that with grep, never read it whole.\n"
+                       if kept else "")
+                    + "Do no work yet. Reply only with ready; the next order follows.", "loaded")
+            return
+        type_in(o["body"], changes={**json.loads(o["changes"]), "report": o["report"]})
+        return
+
+
+def brief(o):
+    """The file that /handoff writes for the order, among the user's other handoffs. The time
+    is in the name because /handoff does not overwrite a file, and order IDs start again with
+    a new ledger."""
+    return HANDOFFS / f"{o['asked_at'][:19].replace(':', '').replace('T', '-')}-servant-order-{o['id']}.md"
+
+
+def written(o):
+    """Whether /handoff has written the file for this order; an older file is another one's."""
+    try:
+        found = brief(o).stat()
+    except OSError:
+        return False
+    return found.st_size > 0 and found.st_mtime >= datetime.fromisoformat(o["asked_at"]).timestamp()
+
+
+def due(con):
+    """The workers with a window and an order that goes out by itself."""
+    panes = worker_panes()
+    return [r["worker_id"] for r in con.execute(
+        "SELECT DISTINCT o.worker_id FROM orders o JOIN workers w ON w.id = o.worker_id WHERE o.auto = 1 "
+        "AND o.sent_at IS NULL AND o.dropped_at IS NULL AND w.finished_at IS NULL") if r["worker_id"] in panes]
+
+
+def cmd_deliver(a):
+    """Runs while an order goes out by itself. Commands and `watch` start it; see start_deliver()."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "deliver.lock", "w") as lock:
+        # Longer than one round: the one that runs may have found no order just before this one came.
+        if not alone(lock, 5):
+            return
+        held = {}  # {worker: (reason, since when)}
+        while True:
+            with ledger() as con:
+                workers = due(con)
+            if not workers:
+                return
+            for wid in workers:
+                why = None
+                try:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        advance(wid)
+                except Died as e:
+                    why = " ".join(e.msg.partition("nothing typed, ")[2].split()) or e.msg
+                except (OSError, ValueError, LookupError, TypeError, sqlite3.Error) as e:
+                    traceback.print_exc()  # to deliver.log
+                    why = f"an error in worker.py: {e!r}"
+                hold(wid, why, held)
+            time.sleep(a.interval)
+
+
+def hold(wid, why, held):
+    """Tell the user once why an order does not go out, when that lasts."""
+    if not why:
+        held.pop(wid, None)
+        return
+    reason = why.partition(":")[0]  # what follows changes while the user types
+    if held.get(wid, ("",))[0] != reason:
+        held[wid] = (reason, time.monotonic())
+    if time.monotonic() - held[wid][1] < HELD_SECONDS:
+        return
+    with ledger() as con:
+        queue = waiting(con, wid)
+        if queue and queue[0]["auto"] and queue[0]["held"] != reason:
+            con.execute("UPDATE orders SET held = ? WHERE id = ?", (reason, queue[0]["id"]))
+            notify(con, wid, f"order {queue[0]['id']} is held, {why[:300]}")
+
+
 def look(con, a, pending):
     """One round of `watch`: the lines to report. pending holds the changes seen only once."""
     reports = []
@@ -730,6 +1113,12 @@ def look(con, a, pending):
     sync_names(con, panes)
     for r in con.execute("SELECT * FROM workers WHERE finished_at IS NULL ORDER BY id").fetchall():
         wid, seen, pane = r["id"], r["seen"], panes.get(r["id"])
+        for n in con.execute("SELECT * FROM notices WHERE worker_id = ? AND told_at IS NULL ORDER BY id", (wid,)).fetchall():
+            con.execute("UPDATE notices SET told_at = ? WHERE id = ?", (now(), n["id"]))
+            log(con, wid, "noticed", n["body"])
+            reports.append(f"{label(pane) if pane else r['name']}: {n['body']}")
+        queue = waiting(con, wid)
+        order = queue[0] if queue else None
         state = state_of(pane, procs)
         if pane:
             note_session(con, wid, pane, procs)
@@ -745,6 +1134,8 @@ def look(con, a, pending):
             if seen != SENT or time.time() - since < STARTUP_SECONDS:
                 continue
             what = "claude has not finished starting"
+        elif order and order["auto"] and not order["held"] and state == "claude idle":
+            continue  # `deliver` is about to go on there, and tells what ended
         elif state == "claude busy" or (seen is None and not state.startswith("claude waiting")):
             see(con, wid, state)
             continue
@@ -771,8 +1162,10 @@ def look(con, a, pending):
                     what += f" with status {command[2]}"
             if what != "claude ended" and finished_report(r, state):
                 what += REPORT
-            if state in FREE and (queue := waiting(con, wid)):
-                what += f"; order {queue[0]['id']} is waiting"
+            if order and order["auto"]:
+                what += f"; order {order['id']} goes out by itself after that"
+            elif order and state in FREE:
+                what += f"; order {order['id']} is waiting"
         see(con, wid, state)
         log(con, wid, "noticed", what)
         reports.append(f"{label(pane) if pane else r['name']}: {what}")
@@ -782,20 +1175,16 @@ def look(con, a, pending):
 def cmd_watch(a):
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / "watch.lock", "w") as lock:
-        def alone():
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return True
-            except BlockingIOError:
-                return False
-        if not wait_for(alone, 1):  # done() holds the lock for a moment
+        if not alone(lock, 1):  # running() holds the lock for a moment
             die("another watch is running", 1)
         servant, pending = os.environ.get("CLAUDE_PID"), {}
         while True:
             if servant and servant not in processes():
                 die("the servant session is gone", 1)
             with ledger() as con:
-                reports = look(con, a, pending)
+                reports, stranded = look(con, a, pending), due(con)
+            if stranded and not running("deliver"):  # it was killed, or the machine restarted
+                start_deliver()
             if reports:
                 print("\n".join(reports))
                 return
@@ -810,28 +1199,113 @@ def cmd_new(a):
     directory = Path(a.dir).expanduser()
     if not directory.is_dir():
         die(f"no such directory: {directory}", 2)
-    directory = str(directory.resolve())
+    window = create(a.name, str(directory.resolve()), a.purpose, a.url, a.next)
+    done(f"{label(window)} created")
+    if a.claude:
+        start_claude(window)
+        send(window["pane_id"], text, "claude", changes={"report": int(a.report)})
+
+
+def create(name, directory, *about, resume=None):
+    """A new worker window at a zsh prompt; `resume` is the claude session it is to continue."""
     with ledger() as con:
         sync_names(con, worker_panes())
-        refuse_taken(a.name)
-        wid = insert(con, a.name, directory, "servant", a.purpose, a.url, a.next)
+        refuse_taken(name)
+        wid = insert(con, name, directory, "servant", *about)
+        con.execute("UPDATE workers SET claude_session = ?, claude_dir = ? WHERE id = ?", (resume, resume and directory, wid))
         # -d: never take the user's focus.
         pane = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={TMUX_SESSION}:",
-                    "-c", directory, "-n", a.name)
+                    "-c", directory, "-n", name)
         try:
             mark(pane, wid)
             # In case the new shell renamed the window before @manual-rename was set.
-            tmux("rename-window", "-t", pane, "--", a.name)
+            tmux("rename-window", "-t", pane, "--", name)
         except SystemExit:
             # Created a moment ago by this call, and nothing has run in it.
             subprocess.run(["tmux", "kill-pane", "-t", pane], capture_output=True, timeout=10)
             raise
     wait_for(lambda: zsh_input(pane) == "", 5)  # so that a send right after this finds the prompt
-    window = pane_of(pane)
-    done(f"{label(window)} created")
-    if a.claude:
-        start_claude(window)
-        send(pane, text, "claude", changes={"report": int(a.report)})
+    return pane_of(pane)
+
+
+def stored(con, number):
+    c = con.execute("SELECT * FROM conversations WHERE id = ?", (number,)).fetchone()
+    if not c:
+        die(f"no stored answer {number}", 3)
+    return c
+
+
+def cmd_restore(a):
+    """Bring a conversation that /clear ended back, in a window of its own."""
+    check_name(a.name)
+    with ledger() as con:
+        c = stored(con, a.number)
+    if not Path(c["dir"]).is_dir():
+        die(f"its directory is gone: {c['dir']}", 1)
+    for path in SESSIONS.glob("*.json"):
+        with contextlib.suppress(OSError, ValueError):
+            if json.loads(path.read_text()).get("sessionId") == c["session_id"] and path.stem in processes():
+                die(f"the conversation is open already, in process {path.stem}", 1)
+    whole = resumable(c["session_id"])
+    window = create(a.name, c["dir"], c["purpose"], resume=c["session_id"] if whole else None)
+    if whole:
+        start_claude(window, resume=True)
+        return done(f"{label(window)} restored")
+    text = STATE / "restored" / f"{c['id']}.md"
+    text.parent.mkdir(exist_ok=True)
+    text.write_text(f"# The last order\n\n{c['asked']}\n\n# The answer to it\n\n{c['answer']}\n")
+    start_claude(window)
+    send(window["pane_id"], f"Read {text}: the last order and answer of an earlier conversation in this directory; the rest is lost.\n"
+         "Do no work yet. Reply only with ready; the next order follows.", "claude")
+    done(f"{label(window)} restored from the stored order and answer only, the transcript is gone")
+
+
+def cmd_answer(a):
+    """The answer of claude to its last order, from the conversation or from the ledger."""
+    rows, c = [], None
+    with ledger() as con:
+        if a.stored is not None:
+            c = stored(con, a.stored)
+        elif not a.worker:
+            die("name a worker, or give --stored <n>", 2)
+        else:
+            sync_names(con, worker_panes())
+            r = find(con, a.worker)
+            if pane := worker_panes().get(r["id"]):
+                note_session(con, r["id"], pane, processes())
+                r = con.execute("SELECT * FROM workers WHERE id = ?", (r["id"],)).fetchone()
+            rows = con.execute("SELECT * FROM conversations WHERE worker_id = ? ORDER BY saved_at DESC, id DESC",
+                               (r["id"],)).fetchall()
+    if a.list:
+        for c in rows:
+            print(f"stored {c['id']}: {c['saved_at'][:16]}, {len(c['answer'])} characters, "
+                  f"transcript {'kept' if resumable(c['session_id']) else 'gone'}, {c['purpose']}: "
+                  + " ".join(c["asked"].split())[:60])
+        if not rows:
+            print("nothing is stored")
+        return
+    if c:
+        where, asked, answer = f"stored {c['id']}, {c['saved_at'][:16]}", c["asked"], c["answer"]
+    elif r["claude_session"] and (found := last_answer(r["claude_session"], whole=bool(rows))):
+        where, asked, answer = "the conversation of now", found[1], found[2]
+    elif rows:
+        where, asked, answer = f"stored {rows[0]['id']}, {rows[0]['saved_at'][:16]}", rows[0]["asked"], rows[0]["answer"]
+    else:
+        die(f"{r['name']} has no answer", 3)
+    if a.out:
+        path = Path(a.out).expanduser()
+        try:
+            with open(path, "x") as f:
+                f.write(answer + "\n")
+        except OSError as e:
+            die(f"nothing written: {e}")
+        print(f"{len(answer)} characters written to {path.resolve()}")
+        return
+    print(f"answer from {where}, to: {' '.join(asked.split())[:100]}")
+    if len(answer) > ANSWER_HEAD + ANSWER_TAIL and not a.full:
+        cut = len(answer) - ANSWER_HEAD - ANSWER_TAIL
+        answer = f"{answer[:ANSWER_HEAD]}\n--- {cut} characters left out ---\n{answer[-ANSWER_TAIL:]}"
+    print("---", answer, sep="\n")
 
 
 def resolve_window(key):
@@ -899,7 +1373,7 @@ def cmd_read(a):
     for o in queue:
         print(f"waiting: {order_line(o)}")
     if report and a.lines is None:
-        print("--- screen left out: the user reads it in the window")
+        print("--- screen left out: " + ("`answer` prints the result" if state.startswith("claude") else "the user reads it in the window"))
         return
     count, lines = READ_LINES if a.lines is None else max(a.lines, 0), []
     for line in tmux("capture-pane", "-p", "-J", "-S", "-1000", "-t", pane["pane_id"]).splitlines():
@@ -933,12 +1407,76 @@ def cmd_queue(a):
             number = a.replace
             if number not in [o["id"] for o in waiting(con, r["id"])]:
                 die(f"order {number} is not waiting for {r['name']}", 3)
+            old = con.execute("SELECT * FROM orders WHERE id = ?", (number,)).fetchone()
+            if old["step"]:
+                die(f"order {number} is on its way already", NOT_READY)
+            if old["auto"]:  # what goes before it was the user's command, or follows from the context
+                content = ("claude", text, old["clear"], int(a.report))
             con.execute("UPDATE orders SET target = ?, body = ?, clear = ?, report = ? WHERE id = ?", (*content, number))
         what = "queued" if a.replace is None else "replaced"
         log(con, r["id"], f"order-{what}", f"order {number}: {text}")
     pane = panes.get(r["id"])
     # With the state: `watch` does not report a worker that is idle already.
     done(f"{label(pane) if pane else r['name']} order {number} {what}, {state_of(pane, processes())}")
+
+
+def cmd_next(a):
+    """The hook of /servant:next %2 <prompt>. It registers the order and keeps the command from
+    the model, unless `watch` has to be started: only the model can do that, so that it is
+    woken when `watch` ends. The user reads the reason, hence Japanese."""
+    ok = False
+    try:
+        text = unmarked(json.load(sys.stdin)["command_args"]).strip()
+        window, number, when = order_next(text)
+        ok, said = True, f"{label(window)} に依頼 {number} を登録しました。{when}"
+    except Died as e:
+        said = f"依頼を登録できませんでした。{e.msg}"
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        said = f"依頼を登録できませんでした。hook の入力を読めません: {e!r}"
+    out = {"hookEventName": "UserPromptExpansion"}
+    if ok and not running("watch"):
+        out["additionalContext"] = f"worker.py next: {said} no watch is running"
+        print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
+        return
+    if ok:
+        out["suppressOriginalPrompt"] = True  # else the user can copy the prompt from there
+    print(json.dumps({"decision": "block", "reason": said, "hookSpecificOutput": out}, ensure_ascii=False))
+
+
+def order_next(args):
+    """Queue what the user typed after /servant:next; (window, order, when it goes out)."""
+    m = re.match(r"%(\d+)(?::(\S+)(?=\s|$))?\s*(.*)", args, re.S)
+    if not m or not m[3]:
+        die("使い方: /servant:next %<window の番号> <依頼>", 2)
+    text = m[3]
+    check_text("claude", text)
+    about = {"purpose": " ".join(text.split())[:60], "next": ""}
+    with ledger() as con:
+        sync_names(con, worker_panes())
+        window = resolve_window(f":{m[1]}" + (f":{m[2]}" if m[2] else ""))
+        state, wid = state_of(window, processes()), worker_id(window)
+        if wid is None:
+            if not state.startswith("claude") and state != "zsh":
+                die(f"{label(window)} では claude も zsh も動いていません: {state}", NOT_READY)
+            wid = adopt(con, window, about["purpose"])
+        before = waiting(con, wid)
+        number = add_order(con, wid, text, "clear", changes=about)
+    start_deliver()
+    if before:
+        when = f"先に登録した依頼 {'、'.join(str(o['id']) for o in before)} が終わった後に、/clear して自動で送ります。"
+    elif state == "claude idle":
+        draft = claude_input(window["pane_id"])
+        when = ("window の入力欄に書きかけの文があるので、待たせています。文を送るか消すと、/clear して自動で送ります。" if draft
+                else "最後の回答を保存し、/clear して送ります。")
+    elif state == "zsh":
+        when = "claude を起動して送ります。"
+    elif state.startswith("claude waiting"):
+        when = "claude が質問か許可の答えを待っています。window で答えて作業が終わると、/clear して自動で送ります。"
+    elif state == "claude shell":
+        when = "claude が背景で動かしているコマンドが終わると、/clear して自動で送ります。"
+    else:
+        when = "今の作業が終わると、最後の回答を保存し、/clear して自動で送ります。"
+    return window, number, when
 
 
 def cmd_drop(a):
@@ -1107,6 +1645,23 @@ def main():
     s = sub.add_parser("drop", help="take a waiting order out of its queue")
     s.add_argument("order", type=int, help="the number that queue, list and read print")
     s.set_defaults(f=cmd_drop)
+    s = sub.add_parser("answer", help="the last answer of a worker's claude; the middle of a long one is left out")
+    s.add_argument("worker", nargs="?", help="a worker's ID or name, or its window number as for adopt")
+    s.add_argument("--stored", type=int, metavar="N", help="the answer kept under this number, before a /clear")
+    s.add_argument("--list", action="store_true", help="what is kept for the worker, the newest first")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--full", action="store_true", help="the whole answer")
+    g.add_argument("--out", metavar="FILE", help="write the whole answer to a new file")
+    s.set_defaults(f=cmd_answer)
+    s = sub.add_parser("restore", help="continue a conversation from before a /clear in a new window")
+    s.add_argument("number", type=int, help="its number in answer --list")
+    s.add_argument("name", help="the name of the new window")
+    s.set_defaults(f=cmd_restore)
+    s = sub.add_parser("next", help="the hook of /servant:next, not for other use")
+    s.set_defaults(f=cmd_next)
+    s = sub.add_parser("deliver", help="send the orders that go out by themselves; started by the other commands")
+    s.add_argument("--interval", type=float, default=2, help="seconds between two looks")
+    s.set_defaults(f=cmd_deliver)
     s = sub.add_parser("watch", help="wait until a worker needs attention, print why, and exit")
     s.add_argument("--interval", type=float, default=5, help="seconds between two looks")
     s.add_argument("--busy-after", type=int, default=900, help="report a claude busy for this many seconds")

@@ -60,6 +60,7 @@ eval "$(echo "$input" | jq -r '
   "model_name=" + (.model.display_name // "Unknown" | @sh),
   "effort_level=" + (.effort.level // "" | @sh),
   "used_pct=" + (.context_window.used_percentage // 0 | tostring),
+  "used_tokens=" + (.context_window.total_input_tokens // 0 | tostring),
   "cwd=" + (.cwd // "" | @sh),
   "lines_added=" + (.cost.total_lines_added // 0 | tostring),
   "lines_removed=" + (.cost.total_lines_removed // 0 | tostring),
@@ -329,6 +330,19 @@ slot_text() {
     printf '%s ▱▱▱▱▱▱▱▱▱▱ --%%' "$label"
   fi
 }
+
+# ---------- Record context used% for claude/skills/servant/worker.py ----------
+# "<percent> <tokens>" per session. Claude Code gives the percentage to the status line only.
+context_file="${CLAUDE_CONTEXT_DIR:-/tmp/claude-context}/${session_id}"
+case "$session_id" in
+  "" | *[!A-Za-z0-9_-]*) context_file="" ;;
+esac
+if [ -n "$context_file" ] && [ -n "$used_pct" ] && [ -n "$used_tokens" ] \
+  && [ "$(cat "$context_file" 2> /dev/null)" != "$used_pct $used_tokens" ]; then
+  mkdir -p "${context_file%/*}" \
+    && printf '%s %s\n' "$used_pct" "$used_tokens" > "${context_file}.$$.tmp" \
+    && mv -f "${context_file}.$$.tmp" "$context_file"
+fi 2> /dev/null
 
 # ---------- Format context used% ----------
 ctx_pct_int=0

@@ -20,5 +20,18 @@
       "Bash(tmux capture*)",
       "Bash(sqlite3 *servant.db*)"
     ]
+  },
+  "hooks": {
+    "UserPromptExpansion": [
+      {
+        "matcher": "servant:next",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/skills/servant/worker.py next"
+          }
+        ]
+      }
+    ]
   }
 }
