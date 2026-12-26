@@ -105,7 +105,7 @@ set-hook -ga after-new-window "set-option -w pane-border-style 'fg=white,bg=blac
 # --------------
 set -g automatic-rename off
 set -g allow-rename off
-# '+' marks a window the servant session created (claude/skills/servant/worker.py)
+# '+' marks a window the servant session created (https://github.com/ktrysmt/servant)
 set -g window-status-format         '#I:#{?@servant-window,+,}#W#F'
 set -g window-status-current-format '#I:#{?@servant-window,+,}#W#F'
 set -g window-status-style fg=colour248

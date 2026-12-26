@@ -69,3 +69,11 @@ export CLAUDE_CODE_USE_POWERSHELL_TOOL=0
 # https://code.claude.com/docs/en/model-config#adjust-effort-level
 # export ANTHROPIC_MODEL=opus
 # export CLAUDE_CODE_EFFORT_LEVEL=xhigh
+
+# servant (https://github.com/ktrysmt/servant)
+# claude/statusline-command.sh writes the context usage here.
+export SERVANT_CONTEXT_DIR="${CLAUDE_CONTEXT_DIR:-/tmp/claude-context}"
+# Hand a full context off with the skill claude/skills/handoff, next to the other handoffs.
+# Without the second sentence /handoff writes nothing when every task is done.
+export SERVANT_HANDOFF_DIR="$HOME/.claude/handoffs"
+export SERVANT_HANDOFF_PROMPT='/handoff --out {path} Write the file even when no task is open: this conversation ends now, and the next order goes on from the file alone.'

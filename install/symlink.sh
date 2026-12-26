@@ -12,6 +12,7 @@ log_info "Setting up common symlinks..."
 ensure_dir ~/.config/sheldon
 ensure_dir ~/.config/peco
 ensure_dir ~/.config/mise
+ensure_dir ~/.config/servant
 ensure_dir ~/.local/bin
 ensure_dir ~/.cache/vim
 ensure_dir ~/.docker
@@ -46,6 +47,7 @@ link_file "${DOTFILES_DIR}/claude/statusline-command.sh" ~/.claude/statusline-co
 link_file "${DOTFILES_DIR}/claude/keybindings.json" ~/.claude/keybindings.json
 link_file "${DOTFILES_DIR}/claude/rules" ~/.claude/rules
 link_file "${DOTFILES_DIR}/claude/skills" ~/.claude/skills
+link_file "${DOTFILES_DIR}/claude/servant/instructions.md" ~/.config/servant/instructions.md
 
 # Copy files (not symlink - may contain secrets or machine-specific config)
 [[ ! -e ~/.docker/config.json ]] && copy_file "${DOTFILES_DIR}/.docker/config.json" ~/.docker/config.json

@@ -1,0 +1,3 @@
+- Talk to the user, and write purpose and next, in Japanese.
+- Short names of repositories: `etf` = coincheck-etf-docs, `cfd` = coincheck-docs, `gcp` = infra-gcp-foundation.
+- A `/recheck` of trading is a report for the user: give `--report` with it.

@@ -39,6 +39,11 @@ github = "lukechilds/zsh-better-npm-completion"
 [plugins.aws_zsh_completer]
 remote = "https://raw.githubusercontent.com/aws/aws-cli/v2/bin/aws_zsh_completer.sh"
 
+# The servant command and the hooks of its workers. Its settings are in .zshenv and
+# claude/servant/instructions.md.
+[plugins.servant]
+github = "ktrysmt/servant"
+
 [plugins.dotfiles-async]
 local = "~/dotfiles/zsh"
 use = [

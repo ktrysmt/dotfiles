@@ -331,7 +331,7 @@ slot_text() {
   fi
 }
 
-# ---------- Record context used% for claude/skills/servant/worker.py ----------
+# ---------- Record context used% for servant (SERVANT_CONTEXT_DIR in .zshenv) ----------
 # "<percent> <tokens>" per session. Claude Code gives the percentage to the status line only.
 context_file="${CLAUDE_CONTEXT_DIR:-/tmp/claude-context}/${session_id}"
 case "$session_id" in

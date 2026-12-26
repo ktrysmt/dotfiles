@@ -1,6 +1,6 @@
 #!/bin/sh
 # Carry the @manual-rename window flag and the @servant-id pane mark
-# (claude/skills/servant/worker.py) across a tmux-resurrect save and restore.
+# (https://github.com/ktrysmt/servant) across a tmux-resurrect save and restore.
 # tmux-resurrect saves window names but no user options, so without this the zsh
 # hook _tmux_auto_rename (zsh/async.zsh) overwrites restored names with $PWD.
 #
