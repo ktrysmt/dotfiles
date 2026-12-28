@@ -13,8 +13,13 @@
 shell = "zsh"
 apply = ["defer"]
 
+# Every plugin from the network is pinned to a commit: its code runs in every shell.
+# `sheldon lock --update` stays on these commits. To update one, read the changes from its
+# rev to the new commit, then change the rev here.
+
 [plugins.zsh-defer]
 github = "romkatv/zsh-defer"
+rev = "53a26e287fbbe2dcebb3aa1801546c6de32416fa"
 apply = ["source"]
 
 [templates]
@@ -22,12 +27,15 @@ defer = "{{ hooks | get: \"pre\" | nl }}{% for file in files %}zsh-defer source 
 
 [plugins.zsh-syntax-highlighting]
 github = "zsh-users/zsh-syntax-highlighting"
+rev = "018091c7374aaa1ff5dd352e9c180fbe3dcdab28"
 
 [plugins.zsh-completions]
 github = "zsh-users/zsh-completions"
+rev = "bb0a038d1f15020cfe5236e6979cf917bb004791"
 
 [plugins.ohmyzsh-lib-async]
 github = "ohmyzsh/ohmyzsh"
+rev = "85eb471f60886ff4344dc7ede65b247640ccb287"
 dir = "lib"
 use = [
   "{completion,key-bindings,directories}.zsh"
@@ -35,14 +43,17 @@ use = [
 
 [plugins.zsh-better-npm-completion]
 github = "lukechilds/zsh-better-npm-completion"
+rev = "02ca404a9b585b59788b15af53d4f46fac297153"
 
 [plugins.aws_zsh_completer]
-remote = "https://raw.githubusercontent.com/aws/aws-cli/v2/bin/aws_zsh_completer.sh"
+# The last commit on the branch v2 that changed this file.
+remote = "https://raw.githubusercontent.com/aws/aws-cli/08542a0ad75642b52eebf15b3e052e3387904b05/bin/aws_zsh_completer.sh"
 
 # The servant command and the hooks of its workers. Its settings are in .zshenv and
 # claude/servant/instructions.md.
 [plugins.servant]
 github = "ktrysmt/servant"
+rev = "1b25fdaeac5cb28ca167c73024c1c6f902216ae4"
 
 [plugins.dotfiles-async]
 local = "~/dotfiles/zsh"
