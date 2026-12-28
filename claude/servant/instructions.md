@@ -1,3 +1,4 @@
 - Talk to the user, and write purpose and next, in Japanese.
 - Short names of directories: `etf` = coincheck-etf-docs, `cfd` = coincheck-docs, `gcp` = infra-gcp-foundation, `trd` = trading, `dot` = dotfiles, `svt` = servant, `blog` = ktrysmt.github.io, `psl` = personal.
 - A `/recheck` of trading is a report for the user: give `--report` with it.
+- Changes to dotfiles need no pull request: once the user has approved the push, push straight to `master`.
