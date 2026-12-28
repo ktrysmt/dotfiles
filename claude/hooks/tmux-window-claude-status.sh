@@ -8,6 +8,12 @@
 #
 # Supports multiple panes per window: each pane stores its own
 # @claude-status option, and the window name aggregates all panes.
+#
+# Tab colors, highest priority first:
+#   notification (waiting for an answer)     = yellow
+#   thinking (working)                       = blue
+#   done (answered)                          = green
+#   start (no prompt yet: launch or /clear)  = brightwhite
 
 command -v tmux &>/dev/null || exit 0
 
@@ -52,12 +58,17 @@ window=$(tmux display-message -t "$pane" -p '#{window_id}')
 
 has_thinking=false
 has_notification=false
+has_done=false
 has_active=false
 
 while IFS= read -r pane_id; do
   status=$(tmux show-options -p -t "$pane_id" -v @claude-status 2> /dev/null)
   case "$status" in
-    start | done)
+    start)
+      has_active=true
+      ;;
+    done)
+      has_done=true
       has_active=true
       ;;
     thinking)
@@ -81,8 +92,11 @@ if [ "$has_active" = true ]; then
     color=yellow
   elif [ "$has_thinking" = true ]; then
     color=blue
-  else
+  elif [ "$has_done" = true ]; then
     color=green
+  else
+    # Not "white": it is close to the gray of tabs without Claude (colour248).
+    color=brightwhite
   fi
   tmux set-option -w -t "$window" window-status-style "fg=${color},bold"
   tmux set-option -w -t "$window" window-status-current-style "fg=${color},bold,reverse"

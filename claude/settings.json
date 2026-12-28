@@ -184,15 +184,29 @@
       {
         "hooks": [
           {
-            "command": "bash ~/.claude/hooks/tmux-window-claude-status.sh start",
-            "type": "command"
-          },
-          {
             "command": "bash ~/.claude/hooks/turn-clock.sh reset",
             "type": "command"
           }
         ],
         "matcher": ""
+      },
+      {
+        "hooks": [
+          {
+            "command": "bash ~/.claude/hooks/tmux-window-claude-status.sh start",
+            "type": "command"
+          }
+        ],
+        "matcher": "startup|resume|clear|fork"
+      },
+      {
+        "hooks": [
+          {
+            "command": "bash ~/.claude/hooks/tmux-window-claude-status.sh done",
+            "type": "command"
+          }
+        ],
+        "matcher": "compact"
       }
     ],
     "Stop": [
