@@ -105,8 +105,8 @@ set-hook -ga after-new-window "set-option -w pane-border-style 'fg=white,bg=blac
 # --------------
 set -g automatic-rename off
 set -g allow-rename off
-set -g window-status-format         '#I:#W#F'
-set -g window-status-current-format '#I:#W#F'
+set -g window-status-format         '#I:#{@servant-mark}#W#[fg=#{?#{e|>=:#{s/[^0-9]//:@servant-context},40},red,green}]#{@servant-context}#[default]#F'
+set -g window-status-current-format '#I:#{@servant-mark}#W#[fg=#{?#{e|>=:#{s/[^0-9]//:@servant-context},40},red,green},noreverse]#{@servant-context}#[default]#F'
 set -g window-status-style fg=colour248
 set -g window-status-current-style reverse,bold
 bind 0 select-window -t '{end}'
