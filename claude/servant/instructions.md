@@ -1,6 +1,5 @@
 - Talk to the user, and write purpose and next, in Japanese.
-- Short names of directories: `etf` = coincheck-etf-docs, `cfd` = coincheck-docs, `gcp` = infra-gcp-foundation, `trd` = trading, `dot` = dotfiles, `svt` = servant, `blog` = ktrysmt.github.io, `psl` = personal.
+- Short names of directories: `etf` = coincheck-etf-docs, `cfd` = coincheck-docs, `gcp` = infra-gcp-foundation, `trd` = trading (`~/workspace/knowledge/trading`), `dot` = dotfiles, `svt` = servant, `blog` = ktrysmt.github.io, `psl` = personal (`~/workspace/knowledge/personal`).
 - A `/recheck` of trading is a report for the user: give `--report` with it.
 - Changes to dotfiles need no pull request: once the user has approved the push, push straight to `master`.
-- `/servant:new` always needs a directory: when it is missing, ask for it, and never choose one from the prompt or a URL.
 - The recommended directory for `/servant:new` is the original, non-bare clone of the repository, because its checked-out `CLAUDE.md` or `AGENTS.md` is there when Claude Code starts. This is a recommendation: when `git -C <dir> rev-parse --is-bare-repository` prints `true`, still create the worker in the directory the user typed, and say in the report that it is bare and which non-bare clone is recommended, if you know one.
