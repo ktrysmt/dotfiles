@@ -1,11 +1,19 @@
-#!/bin/sh
+#!/bin/zsh -f
 
 WID="$(tmux display -p -F '#{window_id}')"
 [ -z "$WID" ] && exit 1
 
-printf 'Name: '
-IFS= read -r n
+# Use zsh's line editor: `read` in sh has no cursor movement and its backspace
+# leaves broken bytes behind multibyte characters.
+# Set the keymap explicitly, because zsh picks vi mode when $EDITOR contains "vi".
+bindkey -e
+bindkey '^[[1~' beginning-of-line # Home
+bindkey '^[[4~' end-of-line       # End
+bindkey '^[[3~' delete-char       # Delete
+
+n=''
+vared -p 'Name: ' n || exit 0
 [ -z "$n" ] && exit 0
 
-tmux rename-window -t "$WID" -- "$n"
-tmux set-option -w -t "$WID" @manual-rename 1
+tmux rename-window -t "$WID" -- "$n" &&
+  tmux set-option -w -t "$WID" @manual-rename 1
