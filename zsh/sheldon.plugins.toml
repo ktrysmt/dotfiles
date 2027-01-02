@@ -53,7 +53,7 @@ remote = "https://raw.githubusercontent.com/aws/aws-cli/08542a0ad75642b52eebf15b
 # claude/servant/instructions.md.
 [plugins.servant]
 github = "ktrysmt/servant"
-rev = "a66d5fd7174cf98dbba3a4bc2f6c6922f3845db7"
+rev = "c919bd281f2a20f1b80e1fb3735ac8f556b350ed"
 
 [plugins.dotfiles-async]
 local = "~/dotfiles/zsh"
