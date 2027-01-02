@@ -280,7 +280,7 @@ macOS 固有アプリケーションの設定群です。
 - Rectangle: ウィンドウタイリング（カスタムギャップサイズ・autoProp）
 - iTerm2: plist 設定・カスタムキーマップ・Google IME キーマップ
 - LinearMouse: マウス加速度無効化
-- Raycast: カスタムスクリプト（browser-debug.sh・trans.sh）
+- Tinycast: ランチャー設定（settings.json）・カスタムコマンド（browser-debug.sh・trans.sh）
 - WezTerm: GPU アクセラレーションターミナル（Lua 設定）
 - MacGesture: トラックパッドジェスチャー認識
 

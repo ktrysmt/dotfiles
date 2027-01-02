@@ -34,14 +34,14 @@ sources:
     source_type: secondary
     sha256: 8b33ebaeff692c40cf3d3b64ad9c8fd5916859c7efdb989a80b3e0b7de6e4898
     ingested: 2026-04-18
-  - path: /Users/dew/dotfiles/mac/raycast/browser-debug.sh
+  - path: /Users/dew/dotfiles/mac/tinycast/browser-debug.sh
     source_type: secondary
     sha256: 5a898b427647aa2509dc4c882ac64ea72e70b38f8f0d7ad7bc25d733af280853
-    ingested: 2026-04-06
-  - path: /Users/dew/dotfiles/mac/raycast/trans.sh
+    ingested: 2027-01-03
+  - path: /Users/dew/dotfiles/mac/tinycast/trans.sh
     source_type: secondary
-    sha256: d45234b9ea0b90183c0b9d8dbda215acc934de2c0711e938bd8727066cff50c8
-    ingested: 2026-04-06
+    sha256: 1eb503f386c463d322fe946da7aa810d2c0fe9fcd747c807dc524f304e5d1f8f
+    ingested: 2027-01-03
   - path: /Users/dew/dotfiles/mac/wezterm.lua
     source_type: primary
     sha256: 5cc97b2b651ded8c9fc581b7b331d25d9907c5bba7b4cd2419ed3523531f5bc6
@@ -54,30 +54,30 @@ sources:
     source_type: secondary
     sha256: 301a58e18dbb34d35e3d5241d0d0b3cf4e3a21bb759b26cf4fbbdfa397a8f0e3
     ingested: 2026-04-06
-  - path: /Users/dew/dotfiles/mac/raycast/README.md
+  - path: /Users/dew/dotfiles/mac/tinycast/README.md
     source_type: secondary
-    sha256: ee8a1cb7be94ea2dd99fe45547c9be23f8e12b2ce8591b7d682fa3afba17e2e4
-    ingested: 2026-04-06
+    sha256: e6e7399e204113279aa6abee4f1ba7ce0e1dc7508c7ccac5db8fd8f2649d03c5
+    ingested: 2027-01-03
 related:
   - homebrew
   - tmux-config
   - chrome-extensions
   - windows-apps
 created: 2026-04-06
-updated: 2026-04-18
+updated: 2027-01-03
 ---
 
 # macOS Application Configs
 
 ## Overview
-macOS-specific application configurations. Karabiner-Elements for keyboard remapping (kana->Enter, eisu->Backspace, Apple keyboard cmd/opt swap, Naginata IME integration). Rectangle for window tiling. iTerm2 as terminal emulator with custom keymaps and Japanese input. LinearMouse for disabling mouse acceleration. Raycast as launcher with custom script commands (browser-debug, translation). WezTerm as GPU-accelerated terminal with Lua config. MacGesture for trackpad gestures.
+macOS-specific application configurations. Karabiner-Elements for keyboard remapping (kana->Enter, eisu->Backspace, Apple keyboard cmd/opt swap, Naginata IME integration). Rectangle for window tiling. iTerm2 as terminal emulator with custom keymaps and Japanese input. LinearMouse for disabling mouse acceleration. Tinycast as launcher with custom commands (browser-debug, translation). WezTerm as GPU-accelerated terminal with Lua config. MacGesture for trackpad gestures.
 
 ## Key Facts
 - Karabiner: kana->Enter, eisu->Backspace, Apple cmd/opt swap; Naginata IME rules
 - Rectangle: window snapping/tiling with custom gap size and autoProp
 - iTerm2: plist config, custom itermkeymap, Google IME key map
 - LinearMouse: disable mouse acceleration; config at ~/.config/linearmouse/linearmouse.json
-- Raycast: custom scripts (browser-debug.sh, trans.sh); stored in ~/Library/Application Support/com.raycast.macos/
+- Tinycast: launcher; settings at mac/tinycast/settings.json (linked from ~/.config/tinycast/settings.json), custom command scripts (browser-debug.sh, trans.sh) in mac/tinycast/
 - WezTerm: GPU-accelerated terminal; Lua configuration at mac/wezterm.lua; font PleckJP @16pt, freetype Light/Normal, WebGpu front-end, color scheme Ayu Mirage, background #08090c, scrollback 99999, use_ime=true, macos_forward_to_ime_modifier_mask=SHIFT|CTRL; keys Alt+v (Paste), Ctrl+Shift+f (ToggleFullScreen), Shift+Enter -> META+Enter [source: wezterm.lua, primary, 2026-04-18]
 - MacGesture: trackpad gesture recognition config (plist)
 
@@ -98,14 +98,15 @@ macOS-specific application configurations. Karabiner-Elements for keyboard remap
 | 2026-04-06 | mac/google_imekey_map.txt | secondary |
 | 2026-04-06 | mac/linearmouse/linearmouse.json | primary |
 | 2026-04-18 | mac/macgesture.txt | secondary |
-| 2026-04-06 | mac/raycast/browser-debug.sh | secondary |
-| 2026-04-06 | mac/raycast/trans.sh | secondary |
+| 2027-01-03 | mac/tinycast/browser-debug.sh | secondary |
+| 2027-01-03 | mac/tinycast/trans.sh | secondary |
 | 2026-04-18 | mac/wezterm.lua | primary |
 | 2026-04-06 | mac/readme.md | secondary |
 | 2026-04-06 | mac/linearmouse/README.md | secondary |
-| 2026-04-06 | mac/raycast/README.md | secondary |
+| 2027-01-03 | mac/tinycast/README.md | secondary |
 
 ## Changelog
 - 2026-04-06: Initial creation from 14 macOS application config files
 - 2026-04-06: Updated macgesture.txt sha256 (SULastCheckTime and other app state changes)
 - 2026-04-18: wezterm.lua details captured (font PleckJP, Ayu Mirage, WebGpu, key bindings); macgesture.txt sha refreshed (plist state update)
+- 2027-01-03: launcher moved from Raycast to Tinycast; scripts moved from the raycast folder to mac/tinycast
