@@ -30,4 +30,7 @@ link_file "${DOTFILES_DIR}/mac/linearmouse/linearmouse.json" "${HOME}/.config/li
 # Rectangle
 link_file "${DOTFILES_DIR}/mac/RectangleConfig.json" "${HOME}/Library/Application Support/Rectangle/RectangleConfig.json"
 
+# Tinycast (rewritten by the app through the link; turn on Settings > Backup > Settings File and choose Import)
+link_file "${DOTFILES_DIR}/mac/tinycast/settings.json" "${HOME}/.config/tinycast/settings.json"
+
 log_success "macOS symlinks complete"
