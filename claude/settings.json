@@ -53,6 +53,18 @@
         "matcher": "permission_prompt"
       }
     ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "command": "~/.local/share/sheldon/repos/github.com/ktrysmt/servant/bin/servant-approve",
+            "timeout": 30,
+            "type": "command"
+          }
+        ],
+        "matcher": ""
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [
