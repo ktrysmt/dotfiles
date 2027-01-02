@@ -76,6 +76,11 @@
         "alias": null,
         "showInLauncher": true
       },
+      "com.tinyspeck.slackmacgap": {
+        "shortcut": "option+s",
+        "alias": null,
+        "showInLauncher": true
+      },
       "md.obsidian": {
         "shortcut": "option+e",
         "alias": null,
